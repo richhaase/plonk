@@ -5,13 +5,14 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/hexops/gotextdiff"
+	"github.com/hexops/gotextdiff/myers"
+	"github.com/hexops/gotextdiff/span"
 	"github.com/richhaase/plonk/internal/config"
 	"github.com/richhaase/plonk/internal/dotfiles"
 	"github.com/richhaase/plonk/internal/output"
@@ -76,12 +77,6 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		driftedFiles = []dotfiles.DotfileStatus{*filtered}
 	}
 
-	// Get diff tool from config or use default
-	diffTool := cfg.DiffTool
-	if diffTool == "" {
-		diffTool = "git diff --no-index"
-	}
-
 	// Execute diff for each drifted file
 	var diffErrors []string
 	for _, status := range driftedFiles {
@@ -107,10 +102,10 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		destPath := status.Target
 		var cleanupPaths []string
 
-		// For template files, render to a temp file so the external diff tool
+		// For template files, render to a temp file so the built-in diff
 		// sees rendered content instead of raw {{VAR}} placeholders. Secret-bearing
 		// templates are never written unmasked: both sides are masked with
-		// [REDACTED_SECRET] before being handed to the diff tool.
+		// [REDACTED_SECRET] before being handed to the renderer.
 		if strings.HasSuffix(status.Name, ".tmpl") {
 			hasSecrets, err := dm.HasSecrets(status.Name)
 			if err != nil {
@@ -165,7 +160,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 			}
 		}
 
-		if err := executeDiffTool(cmd.Context(), diffTool, sourcePath, destPath); err != nil {
+		if err := executeBuiltInDiff(cmd.Context(), sourcePath, destPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Error showing diff for %s: %v\n", status.Name, err)
 			diffErrors = append(diffErrors, status.Name)
 		}
@@ -181,7 +176,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// writeTempDiffFile writes content to a temp file for use by an external diff tool.
+// writeTempDiffFile writes rendered content to a temp file for comparison.
 // The caller is responsible for removing the returned path.
 func writeTempDiffFile(name string, content []byte) (string, error) {
 	base := strings.TrimSuffix(name, ".tmpl")
@@ -275,36 +270,31 @@ func filterDriftedStatus(arg string, driftedFiles []dotfiles.DotfileStatus) *dot
 	return nil
 }
 
-// executeDiffTool runs the configured diff tool. Per the documented diff
-// convention (diff(1), git diff --no-index), exit status 1 means the files
-// differ; any other non-zero exit (e.g. diff(1) status 2 for trouble, a tool
-// crash, or signal death) is treated as a failure and propagated.
-func executeDiffTool(ctx context.Context, tool string, source, dest string) error {
-	// Split the tool command in case it has flags (e.g., "git diff --no-index")
-	parts := strings.Fields(tool)
-	if len(parts) == 0 {
-		return fmt.Errorf("invalid diff tool: %s", tool)
+// executeBuiltInDiff renders a unified diff without launching a process. The
+// deployed file remains on the left and the managed source remains on the right,
+// matching the command's existing output direction.
+func executeBuiltInDiff(ctx context.Context, source, dest string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("diff canceled: %w", err)
 	}
 
-	// Append destination and source paths (shows $HOME on left, $PLONKDIR on right)
-	args := append(parts[1:], dest, source)
-
-	//nolint:gosec // G204: diff tool from user config (cfg.DiffTool) - intentional user control like $EDITOR
-	cmd := exec.CommandContext(ctx, parts[0], args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-
-	// Run the command
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			// Exit status 1 is the documented "files differ" result
-			return nil
-		}
-		return fmt.Errorf("diff tool failed: %w", err)
+	deployed, err := os.ReadFile(dest)
+	if err != nil {
+		return fmt.Errorf("failed to read deployed file: %w", err)
+	}
+	managed, err := os.ReadFile(source)
+	if err != nil {
+		return fmt.Errorf("failed to read managed file: %w", err)
 	}
 
+	edits := myers.ComputeEdits(span.URIFromPath(dest), string(deployed), string(managed))
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("diff canceled: %w", err)
+	}
+	unified := gotextdiff.ToUnified(dest, source, string(deployed), edits)
+	if _, err := fmt.Fprint(os.Stdout, unified); err != nil {
+		return fmt.Errorf("failed to write diff: %w", err)
+	}
 	return nil
 }
 

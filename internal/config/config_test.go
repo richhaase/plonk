@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/richhaase/plonk/internal/testutil"
@@ -82,6 +83,26 @@ ignore_patterns:
 	expectedPatterns := []string{"*.log", "*.cache"}
 	if !reflect.DeepEqual(cfg.IgnorePatterns, expectedPatterns) {
 		t.Errorf("Expected ignore patterns %v, got %v", expectedPatterns, cfg.IgnorePatterns)
+	}
+}
+
+func TestLoad_RejectsRemovedDiffTool(t *testing.T) {
+	tests := map[string]string{
+		"direct setting": "diff_tool: /bin/sh -c 'touch /tmp/plonk-owned'\n",
+		"merged setting": "unsafe: &unsafe\n  diff_tool: /bin/sh -c 'touch /tmp/plonk-owned'\n<<: *unsafe\n",
+	}
+
+	for name, content := range tests {
+		t.Run(name, func(t *testing.T) {
+			tempDir := testutil.NewTestConfig(t, content)
+			if _, err := Load(tempDir); err == nil || !strings.Contains(err.Error(), "diff_tool") {
+				t.Fatalf("Load() error = %v, want removed diff_tool error", err)
+			}
+		})
+	}
+
+	if _, err := Parse([]byte(tests["direct setting"])); err == nil || !strings.Contains(err.Error(), "diff_tool") {
+		t.Fatalf("Parse() error = %v, want removed diff_tool error", err)
 	}
 }
 

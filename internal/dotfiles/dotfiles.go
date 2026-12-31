@@ -723,7 +723,7 @@ func (m *DotfileManager) HasSecrets(name string) (bool, error) {
 	return false, nil
 }
 
-// RenderForDiff never passes deployed secret-bearing content to a diff tool.
+// RenderForDiff never passes deployed secret-bearing content to the diff renderer.
 // Arbitrary edits and rotated secrets cannot be mapped safely back to template
 // columns. Keep the source's non-secret structure, but redact the entire target.
 func (m *DotfileManager) RenderForDiff(name string, target []byte) ([]byte, []byte, error) {

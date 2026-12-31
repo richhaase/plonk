@@ -149,8 +149,8 @@ go install github.com/richhaase/plonk/cmd/plonk@latest
 ```
 
 Install the package managers you use and ensure their executables are on `PATH`.
-Git is needed for clone, repository synchronization, auto-commit, and the default
-diff tool. Keychain templates require macOS.
+Git is needed for clone, repository synchronization, and auto-commit. Keychain
+templates require macOS; diffs are rendered directly by Plonk.
 
 ## Configuration
 

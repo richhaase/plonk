@@ -147,7 +147,7 @@ plonk diff                     # All drifted
 plonk diff ~/.zshrc            # Specific file
 ```
 
-Uses `git diff` by default, or `diff_tool` from config. Explicit permission changes are shown separately, including when contents match. For Keychain templates, the source shows masked directives and the entire deployed side is hidden; this also protects rotated values and arbitrarily edited text.
+Uses a built-in unified diff renderer. Explicit permission changes are shown separately, including when contents match. For Keychain templates, the source shows masked directives and the entire deployed side is hidden; this also protects rotated values and arbitrarily edited text.
 
 ### plonk clone
 
@@ -249,9 +249,6 @@ operation_timeout: 300     # Doctor health checks
 dotfile_timeout: 60        # Dotfile apply context
 # Note: package installs use a fixed 10-minute per-package timeout.
 
-# Diff tool for viewing drifted files
-diff_tool: diff -u         # Default: git diff --no-index
-
 # Files to ignore
 ignore_patterns:
   - "*.swp"
@@ -303,10 +300,10 @@ default list; `plonk config show` displays the effective configuration.
 `dotfiles.unmanaged_filters` are retained configuration fields, but do not control
 current tracking or file discovery. Tracking always requires `manager:package`.
 
-The editor is selected from `VISUAL`, then `EDITOR`, then `vim`. Editor and
-`diff_tool` commands are split on whitespace, without shell expansion or quoting.
-The diff tool receives the deployed path followed by the source path, and must
-accept two file arguments. Exit `1` means differences; other nonzero exits fail.
+The editor is selected from `VISUAL`, then `EDITOR`, then `vim`. Editor commands
+are split on whitespace, without shell expansion or quoting. Diffs are rendered
+in-process; synchronized configuration cannot select an executable. Remove any
+legacy `diff_tool` setting, which is now rejected as a configuration error.
 
 ## Templates
 
@@ -361,7 +358,7 @@ Plonk reads Keychain items; it never stores or changes them.
 - `plonk doctor` checks directives and reports their locator plus a provider-specific remediation hint; it never reports a resolved value.
 - A plain file and a `.tmpl` file must not target the same destination (e.g., `gitconfig` and `gitconfig.tmpl` cannot coexist).
 - `plonk status` compares rendered content in memory.
-- For templates containing Keychain directives, `plonk diff` masks source directives and replaces the entire deployed side with `[REDACTED_SECRET]` before writing temp files or invoking the configured external diff tool. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions.
+- For templates containing Keychain directives, `plonk diff` masks source directives and replaces the entire deployed side with `[REDACTED_SECRET]` before writing temp files or rendering the diff. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions.
 - `plonk rm gitconfig` recognizes and removes the `gitconfig.tmpl` source file.
 - Keychain directives are supported only on macOS. On other operating systems Plonk reports the provider as unavailable.
 
@@ -400,8 +397,6 @@ returning `0`; inspect their output for health information.
 
 The mutation failure policy is consistent across all batch commands (`apply`, `add`, `rm`): a non-zero exit means at least one requested mutation did not complete.
 
-SIGINT/SIGTERM cancels the current operation and its child processes (Git, package managers, diff tools) promptly.
-
-Diff tools are invoked per the documented diff(1) convention: exit status `1` means "files differ" and is treated as success; any other non-zero exit is a failure and is propagated.
+SIGINT/SIGTERM cancels the current operation and its child processes (Git and package managers) promptly.
 
 Template-provider failures are reported with a specific cause in the error message: secret not found, provider unavailable, Keychain locked, access denied, or invalid directive syntax.
