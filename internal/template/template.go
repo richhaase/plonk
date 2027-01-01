@@ -47,9 +47,27 @@ func IsSecretDirective(d Directive) bool {
 	return isSecretProvider(d.Provider)
 }
 
+// IsSecretDirectiveForInspection applies the local exception list used by
+// inspection commands. Environment directives are secret by default; callers
+// may explicitly identify variables whose values are safe to display.
+func IsSecretDirectiveForInspection(d Directive, publicEnvironment []string) bool {
+	if !IsSecretDirective(d) {
+		return false
+	}
+	if d.Provider != "" && d.Provider != ProviderEnv {
+		return true
+	}
+	for _, name := range publicEnvironment {
+		if d.Locator == name {
+			return false
+		}
+	}
+	return true
+}
+
 func isSecretProvider(provider string) bool {
 	switch provider {
-	case ProviderKeychain:
+	case "", ProviderEnv, ProviderKeychain:
 		return true
 	}
 	return false

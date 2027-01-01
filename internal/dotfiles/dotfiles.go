@@ -34,12 +34,13 @@ func isTemplate(name string) bool {
 
 // DotfileManager manages dotfiles in a single config directory
 type DotfileManager struct {
-	configDir   string     // $PLONK_DIR
-	homeDir     string     // $HOME
-	fs          FileSystem // file operations
-	matcher     *ignore.Matcher
-	renderer    *template.Renderer     // template directive resolver
-	deployModes map[string]os.FileMode // name -> explicit deploy mode
+	configDir             string     // $PLONK_DIR
+	homeDir               string     // $HOME
+	fs                    FileSystem // file operations
+	matcher               *ignore.Matcher
+	renderer              *template.Renderer     // template directive resolver
+	deployModes           map[string]os.FileMode // name -> explicit deploy mode
+	publicDiffEnvironment []string               // local opt-in for non-secret diff values
 }
 
 // NewDotfileManager creates a manager using the real filesystem
@@ -772,6 +773,12 @@ func (m *DotfileManager) SetResolvers(resolvers ...template.SecretResolver) {
 	m.renderer = template.NewRenderer(resolvers...)
 }
 
+// SetPublicDiffEnvironment identifies environment variables whose values the
+// local user has explicitly approved for display in template diffs.
+func (m *DotfileManager) SetPublicDiffEnvironment(names []string) {
+	m.publicDiffEnvironment = append([]string(nil), names...)
+}
+
 func (m *DotfileManager) render(content []byte) ([]byte, error) {
 	res, err := m.renderer.Render(context.Background(), content, template.RenderOptions{})
 	return res, err
@@ -825,11 +832,16 @@ func (m *DotfileManager) RenderForDiff(name string, target []byte) ([]byte, []by
 	if err != nil {
 		return nil, nil, err
 	}
-	source, err := m.renderer.Render(context.Background(), content, template.RenderOptions{MaskSecrets: true})
+	source, err := m.renderer.Render(context.Background(), content, template.RenderOptions{
+		MaskSecrets:       true,
+		PublicEnvironment: m.publicDiffEnvironment,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, directive := range directives {
+		// An opt-in applies only to the current source variable. The deployed
+		// bytes may still contain older credentials or unrelated local edits.
 		if template.IsSecretDirective(directive) {
 			return source, []byte(template.RedactedMarker + "\n"), nil
 		}

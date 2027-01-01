@@ -150,9 +150,10 @@ Show differences for drifted dotfiles.
 ```bash
 plonk diff                     # All drifted
 plonk diff ~/.zshrc            # Specific file
+plonk diff --public-env EMAIL  # Show one explicitly public environment value
 ```
 
-Uses a built-in unified diff renderer. Enforced permission changes are shown separately, including when contents match. For Keychain templates, the source shows masked directives and the entire deployed side is hidden; this also protects rotated values and arbitrarily edited text.
+Uses a built-in unified diff renderer. Enforced permission changes are shown separately, including when contents match. Plonk masks environment and Keychain values by default. Use `--public-env NAME` to show a public environment value on the source side for one invocation. The deployed side stays hidden because it may contain older credentials or local edits.
 
 ### plonk clone
 
@@ -375,7 +376,7 @@ Plonk reads Keychain items; it never stores or changes them.
 - `plonk doctor` checks directives and reports their locator plus a provider-specific remediation hint; it never reports a resolved value.
 - A plain file and a `.tmpl` file must not target the same destination (e.g., `gitconfig` and `gitconfig.tmpl` cannot coexist).
 - `plonk status` compares rendered content in memory.
-- For templates containing Keychain directives, `plonk diff` masks source directives and replaces the entire deployed side with `[REDACTED_SECRET]` before rendering the diff in memory. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions.
+- `plonk diff` treats environment and Keychain directives as secret by default, masks their source values, and replaces the entire deployed side with `[REDACTED_SECRET]` before rendering the diff in memory. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions. Use `--public-env NAME` to allowlist a genuinely public environment variable for the current invocation.
 - `plonk rm gitconfig` recognizes and removes the `gitconfig.tmpl` source file.
 - Keychain directives are supported only on macOS. On other operating systems Plonk reports the provider as unavailable.
 
