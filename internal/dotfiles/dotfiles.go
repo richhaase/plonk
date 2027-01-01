@@ -23,7 +23,10 @@ import (
 // errSkipDir is returned by walkDir callbacks to skip a directory
 var errSkipDir = errors.New("skip directory")
 
-const templateExtension = ".tmpl"
+const (
+	templateExtension   = ".tmpl"
+	privateRenderedMode = os.FileMode(0o600)
+)
 
 func isTemplate(name string) bool {
 	return strings.HasSuffix(name, templateExtension)
@@ -155,7 +158,7 @@ func (m *DotfileManager) Add(targetPath string) error {
 	}
 
 	if info.IsDir() {
-		return m.addDirectory(absTarget)
+		return m.addDirectory(absTarget, info)
 	}
 
 	return m.addFile(absTarget)
@@ -163,21 +166,25 @@ func (m *DotfileManager) Add(targetPath string) error {
 
 // addFile adds a single file
 func (m *DotfileManager) addFile(absTarget string) error {
-	if err := m.validateAddFile(absTarget); err != nil {
+	rootInfo, err := m.fs.Stat(m.homeDir)
+	if err != nil {
+		return fmt.Errorf("failed to stat home directory: %w", err)
+	}
+	return m.addFileUnder(absTarget, m.homeDir, rootInfo)
+}
+
+func (m *DotfileManager) addFileUnder(absTarget, sourceRoot string, rootInfo os.FileInfo) error {
+	fileInfo, err := m.validateAddFileUnder(absTarget, sourceRoot)
+	if err != nil {
 		return err
 	}
 	relPath := m.toSource(absTarget)
 	destPath := filepath.Join(m.configDir, relPath)
 
-	// Get source file info to preserve permissions
-	info, err := m.fs.Stat(absTarget)
-	if err != nil {
-		return fmt.Errorf("failed to stat %s: %w", absTarget, err)
-	}
-	mode := info.Mode().Perm()
-
-	// Read source
-	content, err := m.fs.ReadFile(absTarget)
+	// Read from a descriptor confined to the selected source root. The returned
+	// mode belongs to that same descriptor, so validation and copying cannot be
+	// redirected to a different object by replacing the path.
+	content, mode, err := m.fs.ReadFileUnder(sourceRoot, absTarget, rootInfo, fileInfo)
 	if err != nil {
 		return fmt.Errorf("failed to read %s: %w", absTarget, err)
 	}
@@ -197,13 +204,13 @@ func (m *DotfileManager) addFile(absTarget string) error {
 
 // addDirectory validates the complete file set before copying any of it. The
 // dry-run validator uses the same plan, including template and self-copy guards.
-func (m *DotfileManager) addDirectory(absTarget string) error {
+func (m *DotfileManager) addDirectory(absTarget string, rootInfo os.FileInfo) error {
 	paths, err := m.planDirectoryAdd(absTarget)
 	if err != nil {
 		return err
 	}
 	for _, path := range paths {
-		if err := m.addFile(path); err != nil {
+		if err := m.addFileUnder(path, absTarget, rootInfo); err != nil {
 			return err
 		}
 	}
@@ -234,7 +241,7 @@ func (m *DotfileManager) planDirectoryAdd(absTarget string) ([]string, error) {
 		if isDir {
 			return nil
 		}
-		if err := m.validateAddFile(path); err != nil {
+		if _, err := m.validateAddFileUnder(path, absTarget); err != nil {
 			return err
 		}
 		paths = append(paths, path)
@@ -244,38 +251,57 @@ func (m *DotfileManager) planDirectoryAdd(absTarget string) ([]string, error) {
 }
 
 func (m *DotfileManager) validateAddFile(path string) error {
+	_, err := m.validateAddFileUnder(path, m.homeDir)
+	return err
+}
+
+func (m *DotfileManager) validateAddFileUnder(path, sourceRoot string) (os.FileInfo, error) {
 	info, err := m.fs.Stat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if info.Mode().IsRegular() && hasMultipleLinks(info) {
-		return fmt.Errorf("cannot safely add hard-linked file: %s; use an independent copy", path)
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("cannot safely add non-regular file: %s", path)
+	}
+	if hasMultipleLinks(info) {
+		return nil, fmt.Errorf("cannot safely add hard-linked file: %s; use an independent copy", path)
 	}
 	if err := m.rejectPathUnderConfigDir(path); err != nil {
-		return err
+		return nil, err
 	}
 	name := m.toSource(path)
 	if name == "plonk.yaml" || name == "plonk.lock" || strings.HasPrefix(name, ".") {
-		return fmt.Errorf("cannot add internal configuration file: %s", name)
+		return nil, fmt.Errorf("cannot add internal configuration file: %s", name)
 	}
 	if err := m.rejectTemplateTarget(name); err != nil {
-		return err
+		return nil, err
 	}
 	// A relative file symlink can point at a rendered template target under a
 	// different name. Validate its resolved identity as well as its input name.
 	resolved, err := m.fs.ResolvePath(path)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	root, err := m.fs.ResolvePath(sourceRoot)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || relEscapes(rel) {
+		return nil, fmt.Errorf("path %s resolves outside selected source directory %s", path, sourceRoot)
 	}
 	home, err := m.fs.ResolvePath(m.homeDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	rel, err := filepath.Rel(home, resolved)
-	if err != nil || relEscapes(rel) {
-		return fmt.Errorf("path %s resolves outside home directory", path)
+	homeRel, err := filepath.Rel(home, resolved)
+	if err != nil || relEscapes(homeRel) {
+		return nil, fmt.Errorf("path %s resolves outside home directory", path)
 	}
-	return m.rejectTemplateTarget(m.toSource(filepath.Join(m.homeDir, rel)))
+	if err := m.rejectTemplateTarget(m.toSource(filepath.Join(m.homeDir, homeRel))); err != nil {
+		return nil, err
+	}
+	return info, nil
 }
 
 func (m *DotfileManager) rejectTemplateTarget(name string) error {
@@ -368,6 +394,10 @@ func (m *DotfileManager) Deploy(name string) error {
 	if err != nil {
 		return fmt.Errorf("failed to read source: %w", err)
 	}
+	mode, _, err = m.desiredDeployMode(name, mode, content)
+	if err != nil {
+		return fmt.Errorf("failed to inspect template %s: %w", name, err)
+	}
 
 	// Render template if needed
 	if isTemplate(name) {
@@ -397,12 +427,6 @@ func (m *DotfileManager) Deploy(name string) error {
 			log.Printf("Warning: failed to clean up temp file %s: %v", tmpPath, cleanupErr)
 		}
 		return fmt.Errorf("failed to rename: %w", err)
-	}
-
-	// Use the configured deploy mode for this dotfile when present,
-	// otherwise fall back to the source file's permissions.
-	if configured, ok := m.deployModes[name]; ok {
-		mode = configured
 	}
 
 	// Set final permissions after rename (rename preserves temp file permissions)
@@ -656,15 +680,64 @@ func (m *DotfileManager) walkDir(root string, fn func(path string, isDir bool) e
 
 // SetDeployModes sets explicit deploy modes keyed by dotfile name. A dotfile
 // with a configured mode is deployed with that mode instead of inheriting the
-// source file's permissions.
+// source file's permissions, subject to the rendered-value confidentiality cap.
 func (m *DotfileManager) SetDeployModes(modes map[string]os.FileMode) {
 	m.deployModes = modes
 }
 
-// PermissionDrift reports a difference from an explicitly configured mode.
+// desiredDeployMode returns the effective mode and whether reconciliation must
+// enforce it. Every recognized template directive can resolve confidential
+// data, including environment values, so repository-controlled permissions
+// cannot grant access beyond the owning user's read/write bits.
+func (m *DotfileManager) desiredDeployMode(name string, sourceMode os.FileMode, sourceContent []byte) (os.FileMode, bool, error) {
+	mode := sourceMode.Perm()
+	enforced := false
+	if configured, ok := m.deployModes[name]; ok {
+		mode = configured.Perm()
+		enforced = true
+	}
+
+	if !isTemplate(name) {
+		return mode, enforced, nil
+	}
+	directives, err := template.Directives(sourceContent)
+	if err != nil {
+		return 0, false, err
+	}
+	if len(directives) > 0 {
+		mode &= privateRenderedMode
+		enforced = true
+	}
+	return mode, enforced, nil
+}
+
+func (m *DotfileManager) desiredDeployModeFor(d Dotfile) (os.FileMode, bool, error) {
+	if !isTemplate(d.Name) {
+		// Plain files only participate in permission checks with an explicit rule.
+		return m.desiredDeployMode(d.Name, 0, nil)
+	}
+	info, err := m.fs.Stat(d.Source)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to stat source: %w", err)
+	}
+	content, err := m.fs.ReadFile(d.Source)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to read source: %w", err)
+	}
+	mode, enforced, err := m.desiredDeployMode(d.Name, info.Mode(), content)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to inspect template %s: %w", d.Name, err)
+	}
+	return mode, enforced, nil
+}
+
+// PermissionDrift reports a difference from the effective enforced mode.
 func (m *DotfileManager) PermissionDrift(d Dotfile) (actual, desired os.FileMode, drifted bool, err error) {
-	desired, configured := m.deployModes[d.Name]
-	if !configured {
+	desired, enforced, err := m.desiredDeployModeFor(d)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if !enforced {
 		return 0, 0, false, nil
 	}
 	info, err := m.fs.Stat(d.Target)

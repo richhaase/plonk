@@ -40,6 +40,118 @@ func TestDotfileManagerAddAllowsRelativeSymlinkWithinHome(t *testing.T) {
 	require.Equal(t, []byte("inside"), content)
 }
 
+func TestDirectoryAddRejectsSymlinkOutsideSelectedSubtree(t *testing.T) {
+	homeDir := t.TempDir()
+	configDir := t.TempDir()
+	selectedDir := filepath.Join(homeDir, ".shared")
+	privateDir := filepath.Join(homeDir, ".ssh")
+	require.NoError(t, os.MkdirAll(selectedDir, 0755))
+	require.NoError(t, os.MkdirAll(privateDir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(selectedDir, "ordinary"), []byte("ordinary"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(privateDir, "id_rsa"), []byte("private"), 0600))
+	require.NoError(t, os.Symlink(filepath.Join("..", ".ssh", "id_rsa"), filepath.Join(selectedDir, "leak")))
+
+	dm := NewDotfileManager(configDir, homeDir, nil)
+	require.ErrorContains(t, dm.ValidateAdd(selectedDir), "outside selected source directory")
+	err := dm.Add(selectedDir)
+	require.ErrorContains(t, err, "outside selected source directory")
+	require.NoFileExists(t, filepath.Join(configDir, "shared", "ordinary"))
+	require.NoFileExists(t, filepath.Join(configDir, "shared", "leak"))
+}
+
+func TestDirectoryAddAllowsInternalRelativeFileLink(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	dir := filepath.Join(home, ".app")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings"), []byte("local"), 0600))
+	require.NoError(t, os.Symlink("../settings", filepath.Join(dir, "sub", "alias")))
+	dm := NewDotfileManager(repo, home, nil)
+	require.NoError(t, dm.ValidateAdd(dir))
+	require.NoError(t, dm.Add(dir))
+	copied, err := os.ReadFile(filepath.Join(repo, "app", "sub", "alias"))
+	require.NoError(t, err)
+	require.Equal(t, "local", string(copied))
+}
+
+func TestReadFileUnderRejectsReplacedDirectory(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	dir := filepath.Join(home, ".app")
+	path := filepath.Join(dir, "settings")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, os.WriteFile(path, []byte("before"), 0600))
+	root, err := os.Stat(dir)
+	require.NoError(t, err)
+	file, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(dir, dir+".old"))
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, os.WriteFile(path, []byte("after"), 0600))
+	data, _, err := NewRootedOSFileSystem(repo, home).ReadFileUnder(dir, path, root, file)
+	require.ErrorContains(t, err, "selected source directory changed")
+	require.Nil(t, data)
+}
+
+type swapBeforeReadFS struct {
+	RootedOSFileSystem
+	source string
+	target string
+	once   sync.Once
+}
+
+func (f *swapBeforeReadFS) ReadFileUnder(rootPath, path string, expectedRoot, expectedFile os.FileInfo) ([]byte, os.FileMode, error) {
+	if path == f.source {
+		f.once.Do(func() {
+			_ = os.Remove(f.source)
+			_ = os.Symlink(f.target, f.source)
+		})
+	}
+	return f.RootedOSFileSystem.ReadFileUnder(rootPath, path, expectedRoot, expectedFile)
+}
+
+func TestDirectoryAddRejectsInHomeSymlinkSwapBeforeRead(t *testing.T) {
+	homeDir := t.TempDir()
+	configDir := t.TempDir()
+	selectedDir := filepath.Join(homeDir, ".shared")
+	privateDir := filepath.Join(homeDir, ".ssh")
+	sourcePath := filepath.Join(selectedDir, "victim")
+	privatePath := filepath.Join(privateDir, "id_rsa")
+	require.NoError(t, os.MkdirAll(selectedDir, 0755))
+	require.NoError(t, os.MkdirAll(privateDir, 0700))
+	require.NoError(t, os.WriteFile(sourcePath, []byte("ordinary"), 0600))
+	require.NoError(t, os.WriteFile(privatePath, []byte("private"), 0600))
+	fs := &swapBeforeReadFS{
+		RootedOSFileSystem: NewRootedOSFileSystem(configDir, homeDir),
+		source:             sourcePath,
+		target:             filepath.Join("..", ".ssh", "id_rsa"),
+	}
+
+	err := NewDotfileManagerWithFS(configDir, homeDir, nil, fs).Add(selectedDir)
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(configDir, "shared", "victim"))
+}
+
+func TestDirectoryAddRejectsInSubtreeFileSwapBeforeRead(t *testing.T) {
+	homeDir := t.TempDir()
+	configDir := t.TempDir()
+	selectedDir := filepath.Join(homeDir, ".shared")
+	ignoredDir := filepath.Join(selectedDir, ".cache")
+	sourcePath := filepath.Join(selectedDir, "victim")
+	privatePath := filepath.Join(ignoredDir, "secret")
+	require.NoError(t, os.MkdirAll(ignoredDir, 0700))
+	require.NoError(t, os.WriteFile(sourcePath, []byte("ordinary"), 0600))
+	require.NoError(t, os.WriteFile(privatePath, []byte("private"), 0600))
+	fs := &swapBeforeReadFS{
+		RootedOSFileSystem: NewRootedOSFileSystem(configDir, homeDir),
+		source:             sourcePath,
+		target:             filepath.Join(".cache", "secret"),
+	}
+
+	err := NewDotfileManagerWithFS(configDir, homeDir, nil, fs).Add(selectedDir)
+	require.ErrorContains(t, err, "source file changed before read")
+	require.NoFileExists(t, filepath.Join(configDir, "shared", "victim"))
+	require.NoFileExists(t, filepath.Join(configDir, "shared", ".cache", "secret"))
+}
+
 func TestDotfileManagerAddRejectsAbsoluteSymlinkWithinHome(t *testing.T) {
 	homeDir := t.TempDir()
 	configDir := t.TempDir()
