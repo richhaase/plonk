@@ -18,10 +18,12 @@ type stubManager struct {
 	installed    map[string]bool
 	isInstalledE map[string]error
 	installE     map[string]error
+	checkedNow   []string
 	installedNow []string
 }
 
 func (s *stubManager) IsInstalled(_ context.Context, name string) (bool, error) {
+	s.checkedNow = append(s.checkedNow, name)
 	if err := s.isInstalledE[name]; err != nil {
 		return false, err
 	}
@@ -90,6 +92,32 @@ func TestSimpleApply_InstallSuccess(t *testing.T) {
 	assert.ElementsMatch(t, []string{"brew:fd"}, result.Installed)
 	assert.ElementsMatch(t, []string{"fd"}, mgr.installedNow)
 	assert.Empty(t, result.Failed)
+}
+
+func TestSimpleApply_RejectsInvalidLockPackageBeforeManagerCalls(t *testing.T) {
+	ResetManagerCache()
+	t.Cleanup(ResetManagerCache)
+
+	const (
+		hostile = "-toolexec=/bin/sh -c 'id;#@'"
+		valid   = "example.com/tools/gopls@v1.2.3"
+	)
+	tmpDir := t.TempDir()
+	writeLockFile(t, tmpDir, func(l *lock.LockV3) {
+		l.AddPackage("go", hostile)
+		l.AddPackage("go", valid)
+	})
+
+	mgr := &stubManager{installed: map[string]bool{valid: false}}
+	setCachedManager("go", mgr)
+
+	result, err := SimpleApply(context.Background(), tmpDir, false)
+	require.Error(t, err)
+	assert.Equal(t, []string{"go:" + hostile}, result.Failed)
+	assert.Equal(t, []string{valid}, mgr.checkedNow)
+	assert.Equal(t, []string{valid}, mgr.installedNow)
+	require.Len(t, result.Errors, 1)
+	assert.Contains(t, result.Errors[0].Error(), "must not start with '-'")
 }
 
 func TestSimpleApply_ShortCircuitsOnIsInstalledFailure(t *testing.T) {
