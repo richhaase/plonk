@@ -223,9 +223,8 @@ func LoadFromPath(configPath string) (*Config, error) {
 		return nil, err
 	}
 
-	// Unmarshal YAML over defaults after rejecting removed settings that must
-	// never regain control over local process execution.
-	if err := unmarshalConfig(data, &cfg); err != nil {
+	// Unmarshal YAML over defaults
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, err
 	}
 
@@ -237,23 +236,10 @@ func LoadFromPath(configPath string) (*Config, error) {
 // setting in the editor retains the existing edit/save behavior.
 func Parse(data []byte) (*Config, error) {
 	var cfg Config
-	if err := unmarshalConfig(data, &cfg); err != nil {
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid YAML: %w", err)
 	}
 	return validateConfig(&cfg)
-}
-
-func unmarshalConfig(data []byte, cfg *Config) error {
-	// Decode a generic map first so YAML merge keys and aliases are resolved
-	// before checking for the removed repository-controlled command setting.
-	var fields map[string]interface{}
-	if err := yaml.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	if _, exists := fields["diff_tool"]; exists {
-		return fmt.Errorf("diff_tool is no longer supported in plonk.yaml; plonk diff uses a built-in renderer")
-	}
-	return yaml.Unmarshal(data, cfg)
 }
 
 func validateConfig(cfg *Config) (*Config, error) {

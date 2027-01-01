@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/richhaase/plonk/internal/testutil"
@@ -86,23 +85,24 @@ ignore_patterns:
 	}
 }
 
-func TestLoad_RejectsRemovedDiffTool(t *testing.T) {
-	tests := map[string]string{
-		"direct setting": "diff_tool: /bin/sh -c 'touch /tmp/plonk-owned'\n",
-		"merged setting": "unsafe: &unsafe\n  diff_tool: /bin/sh -c 'touch /tmp/plonk-owned'\n<<: *unsafe\n",
-	}
-
-	for name, content := range tests {
-		t.Run(name, func(t *testing.T) {
-			tempDir := testutil.NewTestConfig(t, content)
-			if _, err := Load(tempDir); err == nil || !strings.Contains(err.Error(), "diff_tool") {
-				t.Fatalf("Load() error = %v, want removed diff_tool error", err)
-			}
-		})
-	}
-
-	if _, err := Parse([]byte(tests["direct setting"])); err == nil || !strings.Contains(err.Error(), "diff_tool") {
-		t.Fatalf("Parse() error = %v, want removed diff_tool error", err)
+func TestLegacyDiffToolIgnored(t *testing.T) {
+	for _, legacy := range []string{
+		"diff_tool: delta\n",
+		"defaults: &defaults\n  diff_tool: delta\n<<: *defaults\n",
+	} {
+		content := legacy + "operation_timeout: 600\n"
+		dir := testutil.NewTestConfig(t, content)
+		loaded, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := Parse([]byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.OperationTimeout != 600 || parsed.OperationTimeout != 600 {
+			t.Fatal("legacy diff_tool interfered with other settings")
+		}
 	}
 }
 

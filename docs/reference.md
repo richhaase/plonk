@@ -308,8 +308,10 @@ current tracking or file discovery. Tracking always requires `manager:package`.
 
 The editor is selected from `VISUAL`, then `EDITOR`, then `vim`. Editor commands
 are split on whitespace, without shell expansion or quoting. Diffs are rendered
-in-process; synchronized configuration cannot select an executable. Remove any
-legacy `diff_tool` setting, which is now rejected as a configuration error.
+in-process; synchronized configuration cannot select an executable. Legacy
+`diff_tool` settings are ignored and can be removed. When either side contains
+binary data or terminal controls, Plonk reports that the files differ without
+printing their contents.
 
 ## Templates
 
@@ -364,7 +366,7 @@ Plonk reads Keychain items; it never stores or changes them.
 - `plonk doctor` checks directives and reports their locator plus a provider-specific remediation hint; it never reports a resolved value.
 - A plain file and a `.tmpl` file must not target the same destination (e.g., `gitconfig` and `gitconfig.tmpl` cannot coexist).
 - `plonk status` compares rendered content in memory.
-- For templates containing Keychain directives, `plonk diff` masks source directives and replaces the entire deployed side with `[REDACTED_SECRET]` before writing temp files or rendering the diff. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions.
+- For templates containing Keychain directives, `plonk diff` masks source directives and replaces the entire deployed side with `[REDACTED_SECRET]` before rendering the diff in memory. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions.
 - `plonk rm gitconfig` recognizes and removes the `gitconfig.tmpl` source file.
 - Keychain directives are supported only on macOS. On other operating systems Plonk reports the provider as unavailable.
 

@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hexops/gotextdiff"
 	"github.com/hexops/gotextdiff/myers"
@@ -72,7 +75,7 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		filtered := filterDriftedStatus(args[0], driftedFiles)
 		if filtered == nil {
-			return fmt.Errorf("dotfile not found or not drifted: %s", args[0])
+			return fmt.Errorf("dotfile not found or not drifted: %s", diffLabel(args[0]))
 		}
 		driftedFiles = []dotfiles.DotfileStatus{*filtered}
 	}
@@ -82,91 +85,25 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	for _, status := range driftedFiles {
 		actual, desired, modeDrift, err := dm.PermissionDrift(status.Dotfile)
 		if err != nil {
-			diffErrors = append(diffErrors, status.Name)
-			output.PrintAction("error", status.Target, err.Error())
+			diffErrors = append(diffErrors, diffLabel(status.Name))
+			output.PrintAction("error", diffLabel(status.Target), diffLabel(err.Error()))
 			continue
 		}
 		if modeDrift {
-			output.PrintAction("drifted", status.Target, fmt.Sprintf("permissions %04o -> %04o; run plonk apply to reconcile", actual, desired))
+			output.PrintAction("drifted", diffLabel(status.Target), fmt.Sprintf("permissions %04o -> %04o; run plonk apply to reconcile", actual, desired))
 		}
 		contentDrift, err := dm.IsDrifted(status.Dotfile)
 		if err != nil {
-			diffErrors = append(diffErrors, status.Name)
-			output.PrintAction("error", status.Target, err.Error())
+			diffErrors = append(diffErrors, diffLabel(status.Name))
+			output.PrintAction("error", diffLabel(status.Target), diffLabel(err.Error()))
 			continue
 		}
 		if !contentDrift {
 			continue
 		}
-		sourcePath := status.Source
-		destPath := status.Target
-		var cleanupPaths []string
-
-		// For template files, render to a temp file so the built-in diff
-		// sees rendered content instead of raw {{VAR}} placeholders. Secret-bearing
-		// templates are never written unmasked: both sides are masked with
-		// [REDACTED_SECRET] before being handed to the renderer.
-		if strings.HasSuffix(status.Name, ".tmpl") {
-			hasSecrets, err := dm.HasSecrets(status.Name)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error inspecting template %s: %v\n", status.Name, err)
-				diffErrors = append(diffErrors, status.Name)
-				continue
-			}
-			if hasSecrets {
-				targetContent, err := os.ReadFile(destPath)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error reading target %s: %v\n", destPath, err)
-					diffErrors = append(diffErrors, status.Name)
-					continue
-				}
-				maskedSource, maskedTarget, err := dm.RenderForDiff(status.Name, targetContent)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error rendering template %s: %v\n", status.Name, err)
-					diffErrors = append(diffErrors, status.Name)
-					continue
-				}
-				tmp, err := writeTempDiffFile(status.Name, maskedSource)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error creating temp file for %s: %v\n", status.Name, err)
-					diffErrors = append(diffErrors, status.Name)
-					continue
-				}
-				cleanupPaths = append(cleanupPaths, tmp)
-				sourcePath = tmp
-				tmp, err = writeTempDiffFile(status.Name, maskedTarget)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error creating temp file for %s: %v\n", status.Name, err)
-					diffErrors = append(diffErrors, status.Name)
-					continue
-				}
-				cleanupPaths = append(cleanupPaths, tmp)
-				destPath = tmp
-			} else {
-				rendered, err := dm.RenderSource(status.Name)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error rendering template %s: %v\n", status.Name, err)
-					diffErrors = append(diffErrors, status.Name)
-					continue
-				}
-				tmp, err := writeTempDiffFile(status.Name, rendered)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error creating temp file for %s: %v\n", status.Name, err)
-					diffErrors = append(diffErrors, status.Name)
-					continue
-				}
-				cleanupPaths = append(cleanupPaths, tmp)
-				sourcePath = tmp
-			}
-		}
-
-		if err := executeBuiltInDiff(cmd.Context(), sourcePath, destPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Error showing diff for %s: %v\n", status.Name, err)
-			diffErrors = append(diffErrors, status.Name)
-		}
-
-		for _, p := range cleanupPaths {
-			removeTempFile(p)
+		if err := executeBuiltInDiff(cmd.Context(), dm, status.Dotfile); err != nil {
+			fmt.Fprintf(os.Stderr, "Error showing diff for %s: %s\n", diffLabel(status.Name), diffLabel(err.Error()))
+			diffErrors = append(diffErrors, diffLabel(status.Name))
 		}
 	}
 
@@ -174,36 +111,6 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to show diff for %d file(s): %v", len(diffErrors), diffErrors)
 	}
 	return nil
-}
-
-// writeTempDiffFile writes rendered content to a temp file for comparison.
-// The caller is responsible for removing the returned path.
-func writeTempDiffFile(name string, content []byte) (string, error) {
-	base := strings.TrimSuffix(name, ".tmpl")
-	base = strings.ReplaceAll(base, string(os.PathSeparator), "-")
-	if base == "" {
-		base = "file"
-	}
-	tmpFile, err := os.CreateTemp("", "plonk-diff-"+base+"-*.rendered")
-	if err != nil {
-		return "", err
-	}
-	tmpPath := filepath.Clean(tmpFile.Name())
-	if _, err := tmpFile.Write(content); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		return "", err
-	}
-	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
-		return "", err
-	}
-	return tmpPath, nil
-}
-
-func removeTempFile(path string) {
-	//nolint:gosec // G703: path comes from os.CreateTemp in writeTempDiffFile
-	os.Remove(path)
 }
 
 // getDriftedDotfileStatuses reconciles dotfiles and returns only drifted ones.
@@ -228,7 +135,7 @@ func driftedStatuses(dm *dotfiles.DotfileManager) ([]dotfiles.DotfileStatus, err
 		case dotfiles.SyncStateDrifted:
 			drifted = append(drifted, s)
 		case dotfiles.SyncStateError:
-			fmt.Fprintf(os.Stderr, "Warning: could not check %s: %v\n", s.Name, s.Error)
+			fmt.Fprintf(os.Stderr, "Warning: could not check %s: %s\n", diffLabel(s.Name), diffLabel(s.Error.Error()))
 			errorCount++
 		}
 	}
@@ -270,28 +177,53 @@ func filterDriftedStatus(arg string, driftedFiles []dotfiles.DotfileStatus) *dot
 	return nil
 }
 
-// executeBuiltInDiff renders a unified diff without launching a process. The
-// deployed file remains on the left and the managed source remains on the right,
-// matching the command's existing output direction.
-func executeBuiltInDiff(ctx context.Context, source, dest string) error {
+// Keep ordinary paths readable, but quote untrusted names and diagnostics that
+// could insert new lines or terminal commands.
+func diffLabel(s string) string {
+	if !utf8.ValidString(s) || strings.IndexFunc(s, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0 {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
+// Permit tabs and Unix or Windows line endings. Treat binary data and terminal
+// controls on either side as non-displayable, including UTF-8 encoded C1 codes.
+func displayableDiff(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	for i, r := range string(data) {
+		if r == '\n' || r == '\t' || (r == '\r' && i+1 < len(data) && data[i+1] == '\n') {
+			continue
+		}
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// The deployed file is on the left, the managed source on the right.
+func executeBuiltInDiff(ctx context.Context, dm *dotfiles.DotfileManager, d dotfiles.Dotfile) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("diff canceled: %w", err)
 	}
-
-	deployed, err := os.ReadFile(dest)
+	managed, deployed, err := dm.DiffContents(d)
 	if err != nil {
-		return fmt.Errorf("failed to read deployed file: %w", err)
+		return err
 	}
-	managed, err := os.ReadFile(source)
-	if err != nil {
-		return fmt.Errorf("failed to read managed file: %w", err)
+	dest, source := diffLabel(d.Target), diffLabel(d.Source)
+	if !displayableDiff(deployed) || !displayableDiff(managed) {
+		_, err := fmt.Fprintf(os.Stdout, "Binary files %s and %s differ\n", dest, source)
+		return err
 	}
 
-	edits := myers.ComputeEdits(span.URIFromPath(dest), string(deployed), string(managed))
+	before := string(deployed)
+	edits := myers.ComputeEdits(span.URIFromPath(dest), before, string(managed))
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("diff canceled: %w", err)
 	}
-	unified := gotextdiff.ToUnified(dest, source, string(deployed), edits)
+	unified := gotextdiff.ToUnified(dest, source, before, edits)
 	if _, err := fmt.Fprint(os.Stdout, unified); err != nil {
 		return fmt.Errorf("failed to write diff: %w", err)
 	}
