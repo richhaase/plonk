@@ -81,7 +81,7 @@ func TestDeployRejectsOldSelfCopiesAndControlAliases(t *testing.T) {
 		require.NoError(t, os.WriteFile(source, []byte("stale"), 0600))
 		dm := NewDotfileManager(configDir, home, nil)
 		require.ErrorContains(t, dm.Deploy(name), "cannot deploy into config directory")
-		state, err := dm.getState(Dotfile{Name: name, Source: source, Target: dm.toTarget(name)})
+		state, err := dm.getState(Dotfile{Name: name, Source: source, Target: dm.toTarget(name)}, true)
 		require.ErrorContains(t, err, "cannot deploy into config directory")
 		require.Equal(t, SyncStateError, state)
 		after, err := os.ReadFile(target)

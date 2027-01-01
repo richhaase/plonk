@@ -28,7 +28,7 @@ var diffCmd = &cobra.Command{
 	Short:   "Show differences for drifted dotfiles",
 	Long: `Show differences between source and deployed dotfiles that have drifted.
 
-With no arguments, shows content and configured permission differences.
+With no arguments, shows content and enforced permission differences.
 For Keychain templates the deployed side is entirely hidden; the source is masked.
 With a file argument, shows diff for that specific file only.
 
@@ -56,12 +56,12 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
 
-	// Inspect the same explicit permission policy used by apply and status.
+	// Inspect the same permission policy used by apply and status.
 	dm, err := dotfiles.NewConfiguredManager(configDir, homeDir, cfg)
 	if err != nil {
 		return err
 	}
-	driftedFiles, err := driftedStatuses(dm)
+	driftedFiles, err := driftedStatuses(dm.Reconcile())
 	if err != nil {
 		return fmt.Errorf("failed to get drifted files: %w", err)
 	}
@@ -119,11 +119,10 @@ func runDiff(cmd *cobra.Command, args []string) error {
 func getDriftedDotfileStatuses(cfg *config.Config, configDir, homeDir string) ([]dotfiles.DotfileStatus, error) {
 	// Reverse sync concerns content only; permission policy belongs to apply.
 	dm := dotfiles.NewDotfileManager(configDir, homeDir, cfg.IgnorePatterns)
-	return driftedStatuses(dm)
+	return driftedStatuses(dm.ReconcileContent())
 }
 
-func driftedStatuses(dm *dotfiles.DotfileManager) ([]dotfiles.DotfileStatus, error) {
-	statuses, err := dm.Reconcile()
+func driftedStatuses(statuses []dotfiles.DotfileStatus, err error) ([]dotfiles.DotfileStatus, error) {
 	if err != nil {
 		return nil, err
 	}
