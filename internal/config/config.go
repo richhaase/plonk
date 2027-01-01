@@ -4,6 +4,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -13,8 +14,11 @@ import (
 	"sync"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/richhaase/plonk/internal/controlfile"
 	"gopkg.in/yaml.v3"
 )
+
+const configFileName = "plonk.yaml"
 
 var (
 	validatorOnce    sync.Once
@@ -204,7 +208,7 @@ func getValidator() (*validator.Validate, error) {
 
 // Load reads and validates configuration from the standard location
 func Load(configDir string) (*Config, error) {
-	configPath := filepath.Join(configDir, "plonk.yaml")
+	configPath := filepath.Join(configDir, configFileName)
 	return LoadFromPath(configPath)
 }
 
@@ -214,9 +218,9 @@ func LoadFromPath(configPath string) (*Config, error) {
 	cfg := defaultConfig
 
 	// Read file if it exists
-	data, err := os.ReadFile(configPath)
+	data, err := ReadRawFromPath(configPath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			// Zero-config: return defaults if file doesn't exist
 			return &cfg, nil
 		}
@@ -229,6 +233,25 @@ func LoadFromPath(configPath string) (*Config, error) {
 	}
 
 	return validateConfig(&cfg)
+}
+
+// ReadRawFromPath reads a bounded, regular configuration file without
+// following a final symlink.
+func ReadRawFromPath(configPath string) ([]byte, error) {
+	return controlfile.ReadFile(filepath.Dir(configPath), filepath.Base(configPath), controlfile.MaxConfigBytes)
+}
+
+// Exists reports whether plonk.yaml exists as a regular file in configDir.
+func Exists(configDir string) (bool, error) {
+	return controlfile.Exists(configDir, configFileName)
+}
+
+// Write atomically writes plonk.yaml without following an existing symlink.
+func Write(configDir string, data []byte) error {
+	if int64(len(data)) > controlfile.MaxConfigBytes {
+		return fmt.Errorf("configuration exceeds maximum size of %d bytes", controlfile.MaxConfigBytes)
+	}
+	return controlfile.WriteFile(configDir, configFileName, data, 0644)
 }
 
 // Parse validates edited YAML and returns it with defaults for unset fields.

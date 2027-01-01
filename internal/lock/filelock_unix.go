@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/richhaase/plonk/internal/controlfile"
 )
 
 // mutationLockName is the advisory lock file used to serialize lock-file
@@ -67,8 +69,7 @@ func WithMutationLock(ctx context.Context, configDir string, fn func() error) er
 	// without touching the user's tracked .gitignore
 	excludeFromGit(configDir, mutationLockName)
 
-	//nolint:gosec // G304: lockPath is derived from plonk's own config directory, not user input
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0644)
+	f, err := controlfile.OpenLock(configDir, mutationLockName, 0600)
 	if err != nil {
 		return fmt.Errorf("failed to open mutation lock %s: %w", lockPath, err)
 	}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/richhaase/plonk/internal/config"
+	"github.com/richhaase/plonk/internal/controlfile"
 	"github.com/richhaase/plonk/internal/lock"
 	"github.com/richhaase/plonk/internal/output"
 	"github.com/richhaase/plonk/internal/packages"
@@ -52,13 +53,12 @@ func NewHealthCheck(name, category, message string) HealthCheck {
 
 // checkFileStatus checks if a file exists and is readable.
 // Returns the file content (if readable), status, and any error.
-func checkFileStatus(path string) ([]byte, fileStatus, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil, fileNotExists, nil
-	}
-
-	content, err := os.ReadFile(path)
+func checkFileStatus(path string, maxBytes int64) ([]byte, fileStatus, error) {
+	content, err := controlfile.ReadFile(filepath.Dir(path), filepath.Base(path), maxBytes)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fileNotExists, nil
+		}
 		return nil, fileNotReadable, err
 	}
 
@@ -247,7 +247,7 @@ func checkConfigurationFile() HealthCheck {
 	configDir := config.GetDefaultConfigDirectory()
 	configPath := filepath.Join(configDir, "plonk.yaml")
 
-	content, status, err := checkFileStatus(configPath)
+	content, status, err := checkFileStatus(configPath, controlfile.MaxConfigBytes)
 	switch status {
 	case fileNotExists:
 		check.Status = "info"
@@ -276,7 +276,7 @@ func checkConfigurationValidity() HealthCheck {
 	cfg, err := config.Load(configDir)
 	if err != nil {
 		// If file doesn't exist, that's okay - we use defaults
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			check.Status = "info"
 			check.Message = "No config file found (using defaults)"
 			return check
@@ -308,7 +308,7 @@ func checkLockFile() HealthCheck {
 	configDir := config.GetDefaultConfigDirectory()
 	lockPath := filepath.Join(configDir, "plonk.lock")
 
-	content, status, err := checkFileStatus(lockPath)
+	content, status, err := checkFileStatus(lockPath, controlfile.MaxLockBytes)
 	switch status {
 	case fileNotExists:
 		check.Status = "info"

@@ -249,6 +249,11 @@ without uninstalling anything, then use `plonk add` for each command you want.
 
 Configuration file: `$PLONK_DIR/plonk.yaml` (default: `~/.config/plonk/plonk.yaml`)
 
+Repository control files must be regular files directly in `$PLONK_DIR`.
+Plonk rejects symlinks for `plonk.yaml`, `plonk.lock` and `.plonk.mutlock`.
+The configuration is limited to 1 MiB and the package lock file to 16 MiB.
+Replace linked files with independent copies before using them.
+
 All settings are optional. A missing configuration uses defaults. An invalid or unreadable existing configuration blocks add, rm, apply, clone setup, pull, and auto-commit instead of discarding configured safeguards. `doctor`, `config show`, and `config edit` remain available for diagnosis and repair.
 
 ### Settings

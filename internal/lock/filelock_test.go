@@ -73,6 +73,40 @@ func TestWithMutationLockCreatesLockFile(t *testing.T) {
 	}
 }
 
+func TestWithMutationLockRejectsSymlink(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "repo")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(parent, "outside-lock")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside-lock", filepath.Join(dir, mutationLockName)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	called := false
+	err := WithMutationLock(context.Background(), dir, func() error {
+		called = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("WithMutationLock followed a control-file symlink")
+	}
+	if called {
+		t.Fatal("mutation callback ran without a safe lock file")
+	}
+	got, readErr := os.ReadFile(target)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(got) != "keep" {
+		t.Fatalf("external lock target changed to %q", got)
+	}
+}
+
 // TestWithMutationLockCrossProcess verifies mutual exclusion across processes:
 // a child process acquires the lock, signals readiness through a file, and
 // holds the lock for a fixed duration while the parent attempts to acquire
