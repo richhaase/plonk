@@ -5,6 +5,7 @@ package dotfiles
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 type FileSystem interface {
 	ResolvePath(path string) (string, error)
 	ReadFile(path string) ([]byte, error)
+	ReadFileUnder(rootPath, path string, expectedRoot, expectedFile os.FileInfo) ([]byte, os.FileMode, error)
 	WriteFile(path string, data []byte, perm os.FileMode) error
 	Stat(path string) (os.FileInfo, error)
 	ReadDir(path string) ([]os.DirEntry, error)
@@ -76,6 +78,58 @@ func (f RootedOSFileSystem) ReadFile(path string) ([]byte, error) {
 	}
 	defer root.Close()
 	return root.ReadFile(relPath)
+}
+
+// ReadFileUnder opens path through a root pinned to the selected source
+// directory. The root identity check prevents a validated directory from being
+// replaced before use, while os.Root prevents any descendant symlink from
+// escaping that selected directory. The opened descriptor is checked and read
+// directly so later path replacement cannot change the copied object.
+func (f RootedOSFileSystem) ReadFileUnder(rootPath, path string, expectedRoot, expectedFile os.FileInfo) ([]byte, os.FileMode, error) {
+	if _, _, err := f.rootPath(rootPath); err != nil {
+		return nil, 0, err
+	}
+	relPath, err := filepath.Rel(rootPath, path)
+	if err != nil || relEscapes(relPath) {
+		return nil, 0, fmt.Errorf("path %s is outside selected source directory %s", path, rootPath)
+	}
+
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer root.Close()
+	rootInfo, err := root.Stat(".")
+	if err != nil {
+		return nil, 0, err
+	}
+	if expectedRoot != nil && !os.SameFile(expectedRoot, rootInfo) {
+		return nil, 0, fmt.Errorf("selected source directory changed before read: %s", rootPath)
+	}
+
+	file, err := root.Open(relPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	if expectedFile != nil && !os.SameFile(expectedFile, info) {
+		return nil, 0, fmt.Errorf("source file changed before read: %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("cannot safely add non-regular file: %s", path)
+	}
+	if hasMultipleLinks(info) {
+		return nil, 0, fmt.Errorf("cannot safely add hard-linked file: %s; use an independent copy", path)
+	}
+	content, err := io.ReadAll(file)
+	if err != nil {
+		return nil, 0, err
+	}
+	return content, info.Mode().Perm(), nil
 }
 
 func (f RootedOSFileSystem) WriteFile(path string, data []byte, perm os.FileMode) error {
@@ -239,6 +293,35 @@ func (m *MemoryFS) ReadFile(path string) ([]byte, error) {
 		return data, nil
 	}
 	return nil, os.ErrNotExist
+}
+
+func (m *MemoryFS) ReadFileUnder(rootPath, path string, expectedRoot, expectedFile os.FileInfo) ([]byte, os.FileMode, error) {
+	relPath, err := filepath.Rel(rootPath, path)
+	if err != nil || relEscapes(relPath) {
+		return nil, 0, fmt.Errorf("path %s is outside selected source directory %s", path, rootPath)
+	}
+	rootInfo, err := m.Stat(rootPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	if expectedRoot != nil && rootInfo.IsDir() != expectedRoot.IsDir() {
+		return nil, 0, fmt.Errorf("selected source directory changed before read: %s", rootPath)
+	}
+	info, err := m.Stat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if expectedFile != nil && (info.Name() != expectedFile.Name() || info.IsDir() != expectedFile.IsDir()) {
+		return nil, 0, fmt.Errorf("source file changed before read: %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("cannot safely add non-regular file: %s", path)
+	}
+	content, err := m.ReadFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	return content, info.Mode().Perm(), nil
 }
 
 func (m *MemoryFS) WriteFile(path string, data []byte, _ os.FileMode) error {
