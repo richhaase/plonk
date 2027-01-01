@@ -46,7 +46,12 @@ plonk add --dry-run uv:ruff     # Preview without installing or tracking
 plonk add -y                   # Sync drifted files back to $PLONK_DIR
 ```
 
-Recursive adds preflight every file before copying. Hard-linked source files are rejected because their other names can alias rendered secrets or configuration files; use an independent copy when needed. A template-owned target, including a relative symlink to it, is rejected; edit its template instead. The configuration directory and aliases into it are excluded from recursive adds, even when adding `~/.config`. Existing self-copies cannot deploy back into `$PLONK_DIR`.
+Recursive adds check every file before copying. Relative file symlinks must stay
+inside the selected directory. A link to another part of `$HOME` stops the add,
+including in dry runs. An explicitly named file can still be a relative symlink
+within `$HOME`.
+
+Hard-linked source files are rejected because their other names can alias rendered secrets or configuration files; use an independent copy when needed. A template-owned target, including a relative symlink to it, is rejected; edit its template instead. The configuration directory and aliases into it are excluded from recursive adds, even when adding `~/.config`. Existing self-copies cannot deploy back into `$PLONK_DIR`.
 
 `--sync-drifted` (`-y`) copies content drift only; configured permission drift is corrected with `apply`. It accepts no file or package arguments. Use explicit file
 paths (`./` or `/`) to disambiguate filenames containing a colon. Explicit `./` and `../` paths are relative to the current directory and must identify dotfiles under `$HOME`.

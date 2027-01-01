@@ -90,7 +90,7 @@ func TestDeployRejectsOldSelfCopiesAndControlAliases(t *testing.T) {
 	}
 }
 
-func TestDirectoryAddRejectsTemplateFileAliasesAndSkipsConfigFileAliases(t *testing.T) {
+func TestDirectoryAddRejectsEscapingFileAliasesAndSkipsConfigFileAliases(t *testing.T) {
 	home := t.TempDir()
 	configDir := filepath.Join(home, ".config", "plonk")
 	dir := filepath.Join(home, ".config", "app")
@@ -104,8 +104,8 @@ func TestDirectoryAddRejectsTemplateFileAliasesAndSkipsConfigFileAliases(t *test
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, "auth.tmpl"), []byte("{{keychain:svc/acct}}"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".auth"), []byte("DUMMY_VALUE"), 0600))
 	require.NoError(t, os.Symlink("../../.auth", filepath.Join(dir, "credential-alias")))
-	require.ErrorContains(t, dm.ValidateAdd(dir), "managed as a template")
-	require.ErrorContains(t, dm.Add(dir), "managed as a template")
+	require.ErrorContains(t, dm.ValidateAdd(dir), "outside selected source directory")
+	require.ErrorContains(t, dm.Add(dir), "outside selected source directory")
 	require.NoFileExists(t, filepath.Join(configDir, "config", "app", "credential-alias"))
 }
 
