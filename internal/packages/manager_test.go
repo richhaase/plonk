@@ -5,6 +5,7 @@ package packages
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,15 @@ func TestParsePackageSpec(t *testing.T) {
 		}
 		if manager != tt.wantMgr || pkg != tt.wantPkg {
 			t.Errorf("%s: ParsePackageSpec(%q) = (%q, %q), want (%q, %q)", tt.name, tt.spec, manager, pkg, tt.wantMgr, tt.wantPkg)
+		}
+	}
+}
+
+func TestParsePackageSpec_RejectsGoPatterns(t *testing.T) {
+	for _, spec := range []string{"go:example.com/tools/cmd/...", "go:example.com/tools/cmd/...@v1.2.3"} {
+		_, _, err := ParsePackageSpec(spec)
+		if err == nil || !strings.Contains(err.Error(), "specify each command separately") {
+			t.Errorf("ParsePackageSpec(%q) should explain how to replace a Go pattern, got %v", spec, err)
 		}
 	}
 }

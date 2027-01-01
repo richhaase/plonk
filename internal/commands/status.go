@@ -141,45 +141,32 @@ func getPackageStatus(ctx context.Context, configDir string) (packageStatus, err
 			continue
 		}
 
-		var managerBroken bool
-		var managerErr string
+		var managerErr error
 		for _, pkg := range pkgs {
-			// Short-circuit remaining packages if the manager itself is broken
-			// (e.g., binary not on PATH) to avoid repeated failing subprocesses.
-			if managerBroken {
-				result.Errors = append(result.Errors, output.Item{
-					Name:    pkg,
-					Manager: manager,
-					State:   output.StateError,
-					Error:   managerErr,
-				})
+			item := output.Item{Name: pkg, Manager: manager}
+			if err := packages.ValidatePackage(manager, pkg); err != nil {
+				item.State = output.StateError
+				item.Error = err.Error()
+				result.Errors = append(result.Errors, item)
 				continue
 			}
 
-			installed, err := mgr.IsInstalled(ctx, pkg)
-			if err != nil {
-				managerBroken = true
-				managerErr = err.Error()
-				result.Errors = append(result.Errors, output.Item{
-					Name:    pkg,
-					Manager: manager,
-					State:   output.StateError,
-					Error:   err.Error(),
-				})
-				continue
+			// Only a manager failure should suppress subsequent installation checks.
+			var installed bool
+			if managerErr == nil {
+				installed, managerErr = mgr.IsInstalled(ctx, pkg)
 			}
-			if installed {
-				result.Managed = append(result.Managed, output.Item{
-					Name:    pkg,
-					Manager: manager,
-					State:   output.StateManaged,
-				})
-			} else {
-				result.Missing = append(result.Missing, output.Item{
-					Name:    pkg,
-					Manager: manager,
-					State:   output.StateMissing,
-				})
+			switch {
+			case managerErr != nil:
+				item.State = output.StateError
+				item.Error = managerErr.Error()
+				result.Errors = append(result.Errors, item)
+			case installed:
+				item.State = output.StateManaged
+				result.Managed = append(result.Managed, item)
+			default:
+				item.State = output.StateMissing
+				result.Missing = append(result.Missing, item)
 			}
 		}
 	}

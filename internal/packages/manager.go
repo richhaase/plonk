@@ -61,6 +61,9 @@ func ValidatePackage(manager, pkg string) error {
 
 	if manager == "go" {
 		importPath, _, _ := strings.Cut(pkg, "@")
+		if strings.Contains(importPath, "...") {
+			return fmt.Errorf("unsupported Go package pattern %q: specify each command separately", pkg)
+		}
 		if !strings.Contains(importPath, "/") {
 			return fmt.Errorf("invalid go package %q: expected full import path (e.g., golang.org/x/tools/gopls)", pkg)
 		}
