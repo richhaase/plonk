@@ -35,7 +35,6 @@ type Config struct {
 	ExpandDirectories []string  `yaml:"expand_directories,omitempty"`
 	IgnorePatterns    []string  `yaml:"ignore_patterns,omitempty"`
 	Dotfiles          Dotfiles  `yaml:"dotfiles,omitempty"`
-	DiffTool          string    `yaml:"diff_tool,omitempty"`
 	Git               GitConfig `yaml:"git,omitempty"`
 }
 

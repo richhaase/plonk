@@ -723,7 +723,24 @@ func (m *DotfileManager) HasSecrets(name string) (bool, error) {
 	return false, nil
 }
 
-// RenderForDiff never passes deployed secret-bearing content to a diff tool.
+// DiffContents reads both sides through the managed filesystem. Only templates
+// are interpreted, and their secret masking happens before returning any bytes.
+func (m *DotfileManager) DiffContents(d Dotfile) (managed, deployed []byte, err error) {
+	deployed, err = m.fs.ReadFile(d.Target)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read target: %w", err)
+	}
+	if isTemplate(d.Name) {
+		return m.RenderForDiff(d.Name, deployed)
+	}
+	managed, err = m.fs.ReadFile(d.Source)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read source: %w", err)
+	}
+	return managed, deployed, nil
+}
+
+// RenderForDiff never passes deployed secret-bearing content to the diff renderer.
 // Arbitrary edits and rotated secrets cannot be mapped safely back to template
 // columns. Keep the source's non-secret structure, but redact the entire target.
 func (m *DotfileManager) RenderForDiff(name string, target []byte) ([]byte, []byte, error) {

@@ -85,6 +85,27 @@ ignore_patterns:
 	}
 }
 
+func TestLegacyDiffToolIgnored(t *testing.T) {
+	for _, legacy := range []string{
+		"diff_tool: delta\n",
+		"defaults: &defaults\n  diff_tool: delta\n<<: *defaults\n",
+	} {
+		content := legacy + "operation_timeout: 600\n"
+		dir := testutil.NewTestConfig(t, content)
+		loaded, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := Parse([]byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.OperationTimeout != 600 || parsed.OperationTimeout != 600 {
+			t.Fatal("legacy diff_tool interfered with other settings")
+		}
+	}
+}
+
 func TestLoad_PartialConfig(t *testing.T) {
 	// Test that unspecified fields get defaults
 	configContent := `

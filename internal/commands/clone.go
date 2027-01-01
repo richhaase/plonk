@@ -23,7 +23,6 @@ Git repository formats supported:
 - GitHub shorthand: user/repo (defaults to HTTPS)
 - HTTPS URL: https://github.com/user/repo.git
 - SSH URL: git@github.com:user/repo.git
-- Git protocol: git://github.com/user/repo.git
 
 Examples:
   plonk clone user/dotfiles              # Clone and apply

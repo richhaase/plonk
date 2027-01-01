@@ -79,14 +79,12 @@ setup() {
   echo "line 1 modified" > "$HOME/$testfile"
   echo "line 2" >> "$HOME/$testfile"
 
-  # Run diff (git diff format shows - for left, + for right)
+  # A legacy tool setting must neither run a command nor block the built-in diff.
+  echo 'diff_tool: missing-plonk-diff-tool' >> "$PLONK_DIR/plonk.yaml"
   run plonk diff "$HOME/$testfile"
-
-  # git diff shows old/left with - and new/right with +
-  # We want $HOME (deployed) on left showing as -, and $PLONK_DIR (source) on right showing as +
-  # So modified line in $HOME should show as - and original from $PLONK_DIR as +
-  assert_output --partial "line 1 modified"
-  assert_output --partial "line 1"
+  assert_success
+  [[ "$output" == *"-line 1 modified"* ]]
+  assert_output --partial "+line 1"
 }
 
 # Test the --sync-drifted flag to copy modified files back to plonk
