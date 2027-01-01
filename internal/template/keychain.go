@@ -82,16 +82,9 @@ func (r *MacOSKeychainResolver) Resolve(ctx context.Context, locator string) (st
 	return strings.TrimRight(string(out), "\r\n"), nil
 }
 
-func (r *MacOSKeychainResolver) RemediationHint(locator string) string {
-	service, account := ParseKeychainLocator(locator)
-	accountArg := account
-	if accountArg == "" {
-		accountArg = "$(your user account)"
-	}
-	return fmt.Sprintf(
-		"run `security add-generic-password -s %s -a %s -w` and enter the secret when prompted "+
-			"(enter it directly so it is not saved in shell history, then redeploy with `plonk apply`)",
-		service, accountArg)
+func (*MacOSKeychainResolver) RemediationHint(_ string) string {
+	return "use Keychain Access to check or add the generic password for the listed service and account, " +
+		"then run `plonk apply`"
 }
 
 func ParseKeychainLocator(locator string) (service, account string) {

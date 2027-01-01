@@ -204,6 +204,14 @@ func TestParseKeychainLocator(t *testing.T) {
 	}
 }
 
+func TestKeychainRemediationHintIsIndependentOfLocator(t *testing.T) {
+	resolver := NewMacOSKeychainResolver()
+	hint := resolver.RemediationHint("service/account")
+	if hint != resolver.RemediationHint("other name/other account") || !strings.Contains(hint, "Keychain Access") {
+		t.Fatalf("expected fixed Keychain Access guidance, got %q", hint)
+	}
+}
+
 func TestRendererMaskedDoesNotCallSecretBackend(t *testing.T) {
 	mock := NewMockSecretResolver(ProviderKeychain, map[string]string{"svc/acct": "x-that-leaks"})
 	mock.SetFallbackError(errors.New("backend should not be called"))

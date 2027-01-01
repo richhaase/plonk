@@ -204,7 +204,10 @@ Check system health.
 plonk doctor
 ```
 
-Reports: config directory, permissions, package manager availability, template variable readiness.
+Checks the config directory, permissions, package managers and template variables.
+For a missing Keychain item, `doctor` displays the service and account separately.
+Verify both names and use Keychain Access to add the item. Plonk never inserts
+those names into a suggested shell command.
 
 ### plonk config
 
