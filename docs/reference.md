@@ -91,6 +91,10 @@ manager's dependency checks or request extra cleanup.
 
 Install missing packages and deploy missing/drifted dotfiles.
 
+Deployment and `rm --force` reject symbolic links in parent directories below
+`$HOME`, even when the link points elsewhere inside `$HOME`. For a symlink at
+the final filename, removal unlinks the link itself and leaves its target alone.
+
 Packages are processed one manager at a time in alphabetical order (`brew`, `cargo`, `go`, `pnpm`, `uv`). Each manager finishes its installations before the next is checked, so a tracked package such as `brew:pnpm` can make `pnpm` available for packages in the same run, provided it becomes available on the current `PATH`. Dry-run only checks the current environment; a manager that would be installed is still reported as unavailable.
 
 ```bash

@@ -207,6 +207,40 @@ func TestDotfileManagerDeployRejectsSymlinkedDestinationParent(t *testing.T) {
 	require.True(t, errors.Is(err, os.ErrNotExist))
 }
 
+func TestDotfileManagerDeployRejectsInHomeSymlinkedDestinationParent(t *testing.T) {
+	homeDir := t.TempDir()
+	configDir := t.TempDir()
+	privateDir := filepath.Join(homeDir, ".ssh")
+	sharedDir := filepath.Join(homeDir, ".shared")
+	require.NoError(t, os.MkdirAll(filepath.Join(configDir, "shared", "sub"), 0755))
+	require.NoError(t, os.MkdirAll(privateDir, 0700))
+	require.NoError(t, os.MkdirAll(sharedDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "shared", "sub", "authorized_keys"), []byte("managed"), 0600))
+	privateFile := filepath.Join(privateDir, "authorized_keys")
+	require.NoError(t, os.WriteFile(privateFile, []byte("private"), 0600))
+	require.NoError(t, os.Symlink(filepath.Join("..", ".ssh"), filepath.Join(sharedDir, "sub")))
+
+	err := NewDotfileManager(configDir, homeDir, nil).Deploy(filepath.Join("shared", "sub", "authorized_keys"))
+	require.ErrorContains(t, err, "symbolic link")
+	contents, err := os.ReadFile(privateFile)
+	require.NoError(t, err)
+	require.Equal(t, []byte("private"), contents)
+}
+
+func TestDotfileManagerDeployCreatesSymlinkFreeDestinationParents(t *testing.T) {
+	homeDir := t.TempDir()
+	configDir := t.TempDir()
+	source := filepath.Join(configDir, "config", "nvim", "init.lua")
+	require.NoError(t, os.MkdirAll(filepath.Dir(source), 0755))
+	require.NoError(t, os.WriteFile(source, []byte("managed"), 0600))
+
+	err := NewDotfileManager(configDir, homeDir, nil).Deploy(filepath.Join("config", "nvim", "init.lua"))
+	require.NoError(t, err)
+	contents, err := os.ReadFile(filepath.Join(homeDir, ".config", "nvim", "init.lua"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("managed"), contents)
+}
+
 func TestDotfileManagerDeployUsesHomeBoundaryWhenConfigContainsHome(t *testing.T) {
 	configDir := t.TempDir()
 	homeDir := filepath.Join(configDir, "home")

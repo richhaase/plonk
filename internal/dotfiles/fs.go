@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,8 @@ type FileSystem interface {
 	RemoveAll(path string) error
 	Rename(old, new string) error
 	Chmod(path string, mode os.FileMode) error
+	DeployFile(path string, data []byte, mode os.FileMode) error
+	RemoveDeployedFile(path string, dryRun bool) error
 }
 
 // RootedOSFileSystem performs filesystem operations relative to either the
@@ -236,6 +239,84 @@ func (f RootedOSFileSystem) Chmod(path string, mode os.FileMode) error {
 	return root.Chmod(relPath, mode)
 }
 
+// DeployFile atomically replaces path while retaining a descriptor for its
+// verified, symlink-free parent. Applying the mode through the temporary file
+// descriptor also avoids a post-rename path lookup.
+func (f RootedOSFileSystem) DeployFile(path string, data []byte, mode os.FileMode) error {
+	parent, name, err := f.openParent(path, true, 0755)
+	if err != nil {
+		return fmt.Errorf("failed to create directory: %w", err)
+	}
+	defer parent.Close()
+
+	tmpName := fmt.Sprintf("%s.plonk.tmp.%s", name, randomSuffix())
+	tmp, err := parent.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("failed to write temp file: %w", err)
+	}
+	closed := false
+	cleanup := true
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if cleanup {
+			if cleanupErr := parent.Remove(tmpName); cleanupErr != nil && !os.IsNotExist(cleanupErr) {
+				log.Printf("Warning: failed to clean up temp file %s: %v", filepath.Join(filepath.Dir(path), tmpName), cleanupErr)
+			}
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		return fmt.Errorf("failed to write temp file: %w", err)
+	}
+	if err := tmp.Chmod(mode.Perm()); err != nil {
+		return fmt.Errorf("failed to set permissions: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		closed = true
+		return fmt.Errorf("failed to write temp file: %w", err)
+	}
+	closed = true
+
+	if err := parent.Rename(tmpName, name); err != nil {
+		return fmt.Errorf("failed to rename: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+// RemoveDeployedFile inspects and removes only the final path component from a
+// retained, symlink-free parent. A final symlink is unlinked, not followed.
+func (f RootedOSFileSystem) RemoveDeployedFile(path string, dryRun bool) error {
+	parent, name, err := f.openParent(path, false, 0)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cannot inspect deployed file: %w", err)
+	}
+	defer parent.Close()
+
+	info, err := parent.Lstat(name)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cannot inspect deployed file: %w", err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("deployed target is a directory: %s", path)
+	}
+	if dryRun {
+		return nil
+	}
+	if err := parent.Remove(name); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("cannot remove deployed file: %w", err)
+	}
+	return nil
+}
+
 func (f RootedOSFileSystem) open(path string) (*os.Root, string, error) {
 	rootPath, relPath, err := f.rootPath(path)
 	if err != nil {
@@ -266,6 +347,79 @@ func (f RootedOSFileSystem) rootPath(path string) (string, string, error) {
 		return bestRootPath, bestRelPath, nil
 	}
 	return "", "", fmt.Errorf("path %s is outside managed roots", path)
+}
+
+// openParent walks to path's parent one component at a time. Each component is
+// checked with Lstat, opened as a Root, and matched by file identity before the
+// previous descriptor is released. This rejects stable parent symlinks and
+// detects replacements between inspection and open; the returned Root remains
+// bound to the verified directory if an ancestor is renamed afterwards.
+func (f RootedOSFileSystem) openParent(path string, create bool, perm os.FileMode) (*os.Root, string, error) {
+	rootPath, relPath, err := f.rootPath(path)
+	if err != nil {
+		return nil, "", err
+	}
+	if relPath == "." {
+		return nil, "", fmt.Errorf("path identifies a managed root")
+	}
+
+	current, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, "", err
+	}
+	parentPath, name := filepath.Split(relPath)
+	parentPath = filepath.Clean(parentPath)
+	if parentPath == "." {
+		return current, name, nil
+	}
+
+	for _, component := range strings.Split(parentPath, string(os.PathSeparator)) {
+		if component == "" || component == "." {
+			continue
+		}
+
+		info, statErr := current.Lstat(component)
+		if os.IsNotExist(statErr) && create {
+			if mkdirErr := current.Mkdir(component, perm); mkdirErr != nil && !os.IsExist(mkdirErr) {
+				current.Close()
+				return nil, "", mkdirErr
+			}
+			info, statErr = current.Lstat(component)
+		}
+		if statErr != nil {
+			current.Close()
+			return nil, "", statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			current.Close()
+			return nil, "", fmt.Errorf("parent path component %q is a symbolic link", component)
+		}
+		if !info.IsDir() {
+			current.Close()
+			return nil, "", fmt.Errorf("parent path component %q is not a directory", component)
+		}
+
+		next, openErr := current.OpenRoot(component)
+		if openErr != nil {
+			current.Close()
+			return nil, "", openErr
+		}
+		openedInfo, statOpenedErr := next.Stat(".")
+		if statOpenedErr != nil {
+			next.Close()
+			current.Close()
+			return nil, "", statOpenedErr
+		}
+		if !os.SameFile(info, openedInfo) {
+			next.Close()
+			current.Close()
+			return nil, "", fmt.Errorf("parent path component %q changed while opening", component)
+		}
+		current.Close()
+		current = next
+	}
+
+	return current, name, nil
 }
 
 // MemoryFS implements FileSystem for testing
@@ -436,6 +590,47 @@ func (m *MemoryFS) Rename(old, new string) error {
 func (m *MemoryFS) Chmod(path string, mode os.FileMode) error {
 	// MemoryFS doesn't track permissions, so this records the call for tests.
 	m.ChmodCalls[path] = mode
+	return nil
+}
+
+func (m *MemoryFS) DeployFile(path string, data []byte, mode os.FileMode) error {
+	if err := m.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return fmt.Errorf("failed to create directory: %w", err)
+	}
+	tmpPath := fmt.Sprintf("%s.plonk.tmp.%s", path, randomSuffix())
+	if err := m.WriteFile(tmpPath, data, 0600); err != nil {
+		return fmt.Errorf("failed to write temp file: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = m.Remove(tmpPath)
+		}
+	}()
+	if err := m.Chmod(tmpPath, mode.Perm()); err != nil {
+		return fmt.Errorf("failed to set permissions: %w", err)
+	}
+	if err := m.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("failed to rename: %w", err)
+	}
+	if appliedMode, ok := m.ChmodCalls[tmpPath]; ok {
+		delete(m.ChmodCalls, tmpPath)
+		m.ChmodCalls[path] = appliedMode
+	}
+	cleanup = false
+	return nil
+}
+
+func (m *MemoryFS) RemoveDeployedFile(path string, dryRun bool) error {
+	if m.Dirs[path] {
+		return fmt.Errorf("deployed target is a directory: %s", path)
+	}
+	if _, ok := m.Files[path]; !ok {
+		return nil
+	}
+	if !dryRun {
+		delete(m.Files, path)
+	}
 	return nil
 }
 
