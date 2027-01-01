@@ -147,6 +147,16 @@ plonk d                        # Alias
 
 Show differences for drifted dotfiles.
 
+For Git-backed configurations, Plonk skips existing home files until you approve
+their mappings locally. This also applies to existing installations on upgrade.
+Review the source and target first. Use `plonk diff --approve ~/.zshrc` to allow
+inspection of that one mapping without overwriting either file. Approvals are
+local to the configuration directory and include the resolved target path.
+
+A local `add` or successful deployment also records approval. Running `apply`
+can replace the existing file. Use `--dry-run` to preview changes. Ignore rules
+also match translated home paths, including the leading dot.
+
 ```bash
 plonk diff                     # All drifted
 plonk diff ~/.zshrc            # Specific file

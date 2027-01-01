@@ -46,6 +46,10 @@ func convertDotfileStatusToOutput(statuses []dotfiles.DotfileStatus) (managed, m
 		case dotfiles.SyncStateDrifted:
 			item.State = output.StateDegraded
 			managed = append(managed, item)
+		case dotfiles.SyncStatePending:
+			item.State = output.StateError
+			item.Error = "review the existing target before using plonk diff --approve with its absolute path"
+			errors = append(errors, item)
 		case dotfiles.SyncStateError:
 			item.State = output.StateError
 			if s.Error != nil {

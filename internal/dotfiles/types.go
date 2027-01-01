@@ -17,6 +17,7 @@ const (
 	SyncStateManaged SyncState = "managed" // source and target match
 	SyncStateMissing SyncState = "missing" // source exists, target doesn't
 	SyncStateDrifted SyncState = "drifted" // source and target differ
+	SyncStatePending SyncState = "pending" // existing target awaits local approval
 	SyncStateError   SyncState = "error"   // could not determine state
 )
 

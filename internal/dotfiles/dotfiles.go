@@ -93,6 +93,17 @@ func (m *DotfileManager) List() ([]Dotfile, error) {
 			return nil // Skip ignored file
 		}
 
+		// Apply the same policy to the translated HOME path. Repository names
+		// omit the leading dot, so source-only matching would let ssh/id_rsa
+		// bypass a .ssh exclusion before mapping to ~/.ssh/id_rsa.
+		targetPath := m.toTarget(relPath)
+		if m.isApprovalStatePath(targetPath) || m.shouldIgnoreTarget(targetPath, isDir) {
+			if isDir {
+				return errSkipDir
+			}
+			return nil
+		}
+
 		if isDir {
 			return nil // Continue into non-ignored directory
 		}
@@ -100,7 +111,7 @@ func (m *DotfileManager) List() ([]Dotfile, error) {
 		dotfiles = append(dotfiles, Dotfile{
 			Name:   relPath,
 			Source: sourcePath,
-			Target: m.toTarget(relPath),
+			Target: targetPath,
 		})
 		return nil
 	})
@@ -198,6 +209,9 @@ func (m *DotfileManager) addFileUnder(absTarget, sourceRoot string, rootInfo os.
 	if err := m.fs.WriteFile(destPath, content, mode); err != nil {
 		return fmt.Errorf("failed to write %s: %w", destPath, err)
 	}
+	if err := m.approveTarget(Dotfile{Name: relPath, Source: destPath, Target: m.toTarget(relPath)}); err != nil {
+		return fmt.Errorf("failed to record local target approval: %w", err)
+	}
 
 	return nil
 }
@@ -272,6 +286,9 @@ func (m *DotfileManager) validateAddFileUnder(path, sourceRoot string) (os.FileI
 	name := m.toSource(path)
 	if name == "plonk.yaml" || name == "plonk.lock" || strings.HasPrefix(name, ".") {
 		return nil, fmt.Errorf("cannot add internal configuration file: %s", name)
+	}
+	if err := m.validateManagedTarget(name, m.toTarget(name)); err != nil {
+		return nil, err
 	}
 	if err := m.rejectTemplateTarget(name); err != nil {
 		return nil, err
@@ -378,6 +395,9 @@ func (m *DotfileManager) ValidateRemove(name string) error {
 func (m *DotfileManager) Deploy(name string) error {
 	sourcePath := filepath.Join(m.configDir, name)
 	targetPath := m.toTarget(name)
+	if err := m.validateManagedTarget(name, targetPath); err != nil {
+		return err
+	}
 	if m.isConfigPath(targetPath) {
 		return fmt.Errorf("cannot deploy into config directory: %s", targetPath)
 	}
@@ -451,6 +471,9 @@ func (m *DotfileManager) IsDrifted(d Dotfile) (bool, error) {
 			return false, fmt.Errorf("failed to render template %s: %w", d.Name, err)
 		}
 	}
+	if err := m.requireApprovedExistingTarget(d); err != nil {
+		return false, err
+	}
 
 	targetContent, err := m.fs.ReadFile(d.Target)
 	if err != nil {
@@ -477,6 +500,23 @@ func (m *DotfileManager) toTarget(relPath string) string {
 	parts[0] = "." + parts[0]
 	dotPath := strings.Join(parts, string(os.PathSeparator))
 	return filepath.Join(m.homeDir, dotPath)
+}
+
+// validateManagedTarget enforces target-only policy for direct operations as
+// well as discovery, so callers cannot bypass translated ignore patterns or
+// reach plonk's local approval state by invoking a lower-level method.
+func (m *DotfileManager) validateManagedTarget(name, target string) error {
+	expected := filepath.Clean(m.toTarget(name))
+	if filepath.Clean(target) != expected {
+		return fmt.Errorf("target %s does not match managed name %s", target, name)
+	}
+	if m.isApprovalStatePath(expected) {
+		return fmt.Errorf("target %s is reserved for local plonk state", target)
+	}
+	if m.shouldIgnoreTarget(expected, false) {
+		return fmt.Errorf("target %s is excluded by ignore patterns", target)
+	}
+	return nil
 }
 
 // toSource converts an absolute target path to a relative source path
@@ -613,6 +653,19 @@ func (m *DotfileManager) shouldIgnoreWithDir(relPath string, isDir bool) bool {
 	// Check custom ignore patterns
 	if m.matcher == nil {
 		return false
+	}
+	return m.matcher.ShouldIgnore(relPath, isDir)
+}
+
+// shouldIgnoreTarget applies configured ignore patterns to the final HOME
+// representation, including the leading dot added by toTarget.
+func (m *DotfileManager) shouldIgnoreTarget(targetPath string, isDir bool) bool {
+	if m.matcher == nil {
+		return false
+	}
+	relPath, err := filepath.Rel(m.homeDir, targetPath)
+	if err != nil || relEscapes(relPath) {
+		return true
 	}
 	return m.matcher.ShouldIgnore(relPath, isDir)
 }
@@ -799,6 +852,12 @@ func (m *DotfileManager) HasSecrets(name string) (bool, error) {
 // DiffContents reads both sides through the managed filesystem. Only templates
 // are interpreted, and their secret masking happens before returning any bytes.
 func (m *DotfileManager) DiffContents(d Dotfile) (managed, deployed []byte, err error) {
+	if filepath.Clean(d.Source) != filepath.Join(m.configDir, d.Name) {
+		return nil, nil, fmt.Errorf("source does not match managed name %q", d.Name)
+	}
+	if err := m.requireApprovedExistingTarget(d); err != nil {
+		return nil, nil, err
+	}
 	deployed, err = m.fs.ReadFile(d.Target)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read target: %w", err)
