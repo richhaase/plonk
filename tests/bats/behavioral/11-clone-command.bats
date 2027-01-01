@@ -26,7 +26,7 @@ setup() {
   assert_failure
 }
 
-# NOTE: Clone command only accepts remote URLs (https://, git@, git://, user/repo shorthand)
+# NOTE: Clone command only accepts authenticated remote URLs (https://, git@, user/repo shorthand)
 # Local file:// URLs are not supported, so we test with dry-run and remote URL formats
 
 @test "clone from remote repo would work (dry-run)" {
@@ -105,6 +105,12 @@ setup() {
   run plonk clone --dry-run "git@github.com:example/dotfiles.git"
   assert_success
   assert_output --partial "git@github.com:example/dotfiles.git"
+}
+
+@test "clone rejects unauthenticated Git protocol" {
+  run plonk clone --dry-run "git://github.com/example/dotfiles.git"
+  assert_failure
+  assert_output --partial "unauthenticated git protocol is not supported"
 }
 
 # Error handling tests

@@ -227,9 +227,15 @@ plonk completion powershell
 |---------|--------|-----------------|
 | Homebrew | `brew:` | `brew install <pkg>` |
 | Cargo | `cargo:` | `cargo install <pkg>` |
-| Go | `go:` | `go install <pkg>@latest` |
+| Go | `go:` | `go install -- <pkg>@latest` |
 | PNPM | `pnpm:` | `pnpm add -g <pkg>` |
 | UV | `uv:` | `uv tool install <pkg>` |
+
+Plonk tracks one executable per Go entry. Use a full command import path, such as
+`go:golang.org/x/tools/cmd/stringer`. An explicit version replaces `@latest`.
+Go patterns such as `go:example.com/tools/cmd/...` are unsupported. To migrate
+an existing pattern, run `plonk rm go:example.com/tools/cmd/...` to untrack it
+without uninstalling anything, then use `plonk add` for each command you want.
 
 ## Configuration
 
