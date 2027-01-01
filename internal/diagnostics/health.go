@@ -522,7 +522,6 @@ func newTemplateIssueClassifier(ctx context.Context) templateIssueClassifier {
 }
 
 func (c templateIssueClassifier) classify(d template.Directive) (string, string) {
-	label := scopeLabel(d)
 	switch d.Provider {
 	case "", template.ProviderEnv:
 		if _, err := c.env.Resolve(c.ctx, d.Locator); err != nil {
@@ -530,31 +529,25 @@ func (c templateIssueClassifier) classify(d template.Directive) (string, string)
 		}
 		return "", ""
 	default:
+		service, account := template.ParseKeychainLocator(d.Locator)
+		displayLabel := fmt.Sprintf("service %q, account %q", service, account)
+		if account == "" {
+			displayLabel = fmt.Sprintf("service %q, current macOS account", service)
+		}
 		_, err := c.keychain.Resolve(c.ctx, d.Locator)
 		switch {
 		case err == nil:
 			return "", ""
 		case errors.Is(err, template.ErrSecretNotFound):
-			return fmt.Sprintf("Keychain secret not found: %s", label), keychainRemediationHint(d.Locator)
+			return fmt.Sprintf("Keychain secret not found: %s", displayLabel), c.keychain.RemediationHint(d.Locator)
 		case errors.Is(err, template.ErrProviderUnavailable):
-			return fmt.Sprintf("Keychain provider unavailable: %s", label), "Keychain resolution requires macOS with the `security` tool"
+			return fmt.Sprintf("Keychain provider unavailable: %s", displayLabel), "Keychain resolution requires macOS with the `security` tool"
 		case errors.Is(err, template.ErrKeychainLocked):
-			return fmt.Sprintf("Keychain locked: %s", label), "Unlock the macOS Keychain (and allow terminal access) then rerun `plonk doctor`"
+			return fmt.Sprintf("Keychain locked: %s", displayLabel), "Unlock the macOS Keychain (and allow terminal access) then rerun `plonk doctor`"
 		default:
-			return fmt.Sprintf("Keychain access denied: %s", label), keychainRemediationHint(d.Locator)
+			return fmt.Sprintf("Keychain access denied: %s", displayLabel), c.keychain.RemediationHint(d.Locator)
 		}
 	}
-}
-
-func keychainRemediationHint(locator string) string {
-	service, account := template.ParseKeychainLocator(locator)
-	acct := account
-	if acct == "" {
-		acct = "$(your user account)"
-	}
-	return fmt.Sprintf(
-		"run `security add-generic-password -s %s -a %s -w`, enter the secret securely "+
-			"(without saving it in shell history), then run `plonk apply`", service, acct)
 }
 
 func checkExecutablePath() HealthCheck {
