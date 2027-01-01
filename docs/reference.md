@@ -147,7 +147,7 @@ plonk diff                     # All drifted
 plonk diff ~/.zshrc            # Specific file
 ```
 
-Uses a built-in unified diff renderer. Explicit permission changes are shown separately, including when contents match. For Keychain templates, the source shows masked directives and the entire deployed side is hidden; this also protects rotated values and arbitrarily edited text.
+Uses a built-in unified diff renderer. Enforced permission changes are shown separately, including when contents match. For Keychain templates, the source shows masked directives and the entire deployed side is hidden; this also protects rotated values and arbitrarily edited text.
 
 ### plonk clone
 
@@ -272,21 +272,21 @@ dotfiles:
 #### Per-dotfile deploy mode (`dotfiles.rules`)
 
 Optionally assign explicit permissions to specific dotfiles on deploy, overriding
-the source/git file permissions. This is useful for secret templates (e.g. auth
-files) that should be deployed with restrictive permissions such as `0600` even
-when committed with standard `0644` permissions.
+the source/git file permissions. Files rendered from recognized environment or
+Keychain directives are always capped at `0600`, so a repository rule cannot
+grant group or world access. A rule may still select a stricter mode such as
+`0400`.
 
 - `name` - Dotfile source path relative to `$PLONK_DIR` (e.g. `pi/agent/auth.json.tmpl`). Required.
 - `mode` - Octal file permissions applied during deployment. Must be in the range `0000`-`0777` (digits `0`-`7` only). Invalid values produce a configuration validation error.
 
-`plonk apply` updates a target whose permissions differ from its explicit `mode`,
-even when its contents already match. This applies to ordinary files and rendered
-templates, including selective apply. `--dry-run` reports the update without
-changing the target contents or permissions.
+`plonk apply` updates a target whose permissions differ from its effective mode,
+even when its contents already match. This includes explicit rules and the
+automatic `0600` cap for rendered values, including selective apply. `--dry-run`
+reports the update without changing the target contents or permissions.
 
-When no rule matches, or a rule has no `mode`, behavior is unchanged: deployment
-uses the source file permissions, and permission-only changes do not trigger an
-update.
+For ordinary files and templates without directives, a missing mode rule retains
+the source permissions and permission-only changes do not trigger an update.
 
 ### Environment Variables
 
@@ -358,11 +358,12 @@ Plonk reads Keychain items; it never stores or changes them.
 1. Place a `.tmpl` file in `$PLONK_DIR` (e.g., `gitconfig.tmpl`)
 2. On `plonk apply`, Plonk resolves each directive in memory
 3. The rendered output is deployed to `$HOME` with `.tmpl` stripped (e.g., `~/.gitconfig`)
-4. Configure `dotfiles.rules` mode `"0600"` for a template whose rendered output contains a secret
+4. Plonk caps output containing a recognized directive at mode `0600`; a rule may make it stricter
 
 ### Behavior and Security
 
 - Missing, locked, inaccessible, malformed, or unavailable providers fail the affected apply without printing a secret value.
+- Rendered environment and Keychain values are owner-only on disk, even when repository permissions are broader.
 - `plonk doctor` checks directives and reports their locator plus a provider-specific remediation hint; it never reports a resolved value.
 - A plain file and a `.tmpl` file must not target the same destination (e.g., `gitconfig` and `gitconfig.tmpl` cannot coexist).
 - `plonk status` compares rendered content in memory.

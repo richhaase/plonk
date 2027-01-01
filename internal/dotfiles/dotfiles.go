@@ -23,7 +23,10 @@ import (
 // errSkipDir is returned by walkDir callbacks to skip a directory
 var errSkipDir = errors.New("skip directory")
 
-const templateExtension = ".tmpl"
+const (
+	templateExtension   = ".tmpl"
+	privateRenderedMode = os.FileMode(0o600)
+)
 
 func isTemplate(name string) bool {
 	return strings.HasSuffix(name, templateExtension)
@@ -368,6 +371,10 @@ func (m *DotfileManager) Deploy(name string) error {
 	if err != nil {
 		return fmt.Errorf("failed to read source: %w", err)
 	}
+	mode, _, err = m.desiredDeployMode(name, mode, content)
+	if err != nil {
+		return fmt.Errorf("failed to inspect template %s: %w", name, err)
+	}
 
 	// Render template if needed
 	if isTemplate(name) {
@@ -397,12 +404,6 @@ func (m *DotfileManager) Deploy(name string) error {
 			log.Printf("Warning: failed to clean up temp file %s: %v", tmpPath, cleanupErr)
 		}
 		return fmt.Errorf("failed to rename: %w", err)
-	}
-
-	// Use the configured deploy mode for this dotfile when present,
-	// otherwise fall back to the source file's permissions.
-	if configured, ok := m.deployModes[name]; ok {
-		mode = configured
 	}
 
 	// Set final permissions after rename (rename preserves temp file permissions)
@@ -656,15 +657,64 @@ func (m *DotfileManager) walkDir(root string, fn func(path string, isDir bool) e
 
 // SetDeployModes sets explicit deploy modes keyed by dotfile name. A dotfile
 // with a configured mode is deployed with that mode instead of inheriting the
-// source file's permissions.
+// source file's permissions, subject to the rendered-value confidentiality cap.
 func (m *DotfileManager) SetDeployModes(modes map[string]os.FileMode) {
 	m.deployModes = modes
 }
 
-// PermissionDrift reports a difference from an explicitly configured mode.
+// desiredDeployMode returns the effective mode and whether reconciliation must
+// enforce it. Every recognized template directive can resolve confidential
+// data, including environment values, so repository-controlled permissions
+// cannot grant access beyond the owning user's read/write bits.
+func (m *DotfileManager) desiredDeployMode(name string, sourceMode os.FileMode, sourceContent []byte) (os.FileMode, bool, error) {
+	mode := sourceMode.Perm()
+	enforced := false
+	if configured, ok := m.deployModes[name]; ok {
+		mode = configured.Perm()
+		enforced = true
+	}
+
+	if !isTemplate(name) {
+		return mode, enforced, nil
+	}
+	directives, err := template.Directives(sourceContent)
+	if err != nil {
+		return 0, false, err
+	}
+	if len(directives) > 0 {
+		mode &= privateRenderedMode
+		enforced = true
+	}
+	return mode, enforced, nil
+}
+
+func (m *DotfileManager) desiredDeployModeFor(d Dotfile) (os.FileMode, bool, error) {
+	if !isTemplate(d.Name) {
+		// Plain files only participate in permission checks with an explicit rule.
+		return m.desiredDeployMode(d.Name, 0, nil)
+	}
+	info, err := m.fs.Stat(d.Source)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to stat source: %w", err)
+	}
+	content, err := m.fs.ReadFile(d.Source)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to read source: %w", err)
+	}
+	mode, enforced, err := m.desiredDeployMode(d.Name, info.Mode(), content)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to inspect template %s: %w", d.Name, err)
+	}
+	return mode, enforced, nil
+}
+
+// PermissionDrift reports a difference from the effective enforced mode.
 func (m *DotfileManager) PermissionDrift(d Dotfile) (actual, desired os.FileMode, drifted bool, err error) {
-	desired, configured := m.deployModes[d.Name]
-	if !configured {
+	desired, enforced, err := m.desiredDeployModeFor(d)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if !enforced {
 		return 0, 0, false, nil
 	}
 	info, err := m.fs.Stat(d.Target)

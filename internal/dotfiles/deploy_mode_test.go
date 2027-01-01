@@ -47,6 +47,52 @@ func TestDotfileManager_Deploy_ConfiguredMode(t *testing.T) {
 	}
 }
 
+func TestDotfileManager_Deploy_RestrictsRenderedTemplateMode(t *testing.T) {
+	tests := []struct {
+		name       string
+		file       string
+		content    string
+		configured *os.FileMode
+		want       os.FileMode
+	}{
+		{name: "keychain source mode", file: "keychain.tmpl", content: "token={{keychain:svc/acct}}", want: 0o600},
+		{name: "environment configured permissive", file: "env.tmpl", content: "token={{env:TOKEN}}", configured: modePtr(0o777), want: 0o600},
+		{name: "environment configured stricter", file: "strict.tmpl", content: "token={{TOKEN}}", configured: modePtr(0o400), want: 0o400},
+		{name: "literal template preserves mode", file: "literal.tmpl", content: "literal content", configured: modePtr(0o644), want: 0o644},
+		{name: "plain file preserves mode", file: "script", content: "plain content", configured: modePtr(0o777), want: 0o777},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := NewMemoryFS()
+			fs.Dirs["/config"] = true
+			fs.Dirs["/home/user"] = true
+			fs.Files[filepath.Join("/config", tt.file)] = []byte(tt.content)
+
+			m := NewDotfileManagerWithFS("/config", "/home/user", nil, fs)
+			m.SetResolvers(
+				template.NewEnvResolverFromLookup(func(string) (string, bool) { return "secret", true }),
+				template.NewMockSecretResolver(template.ProviderKeychain, map[string]string{"svc/acct": "secret"}),
+			)
+			if tt.configured != nil {
+				m.SetDeployModes(map[string]os.FileMode{tt.file: *tt.configured})
+			}
+
+			if err := m.Deploy(tt.file); err != nil {
+				t.Fatalf("Deploy() error = %v", err)
+			}
+			target := m.toTarget(tt.file)
+			if got := fs.ChmodCalls[target]; got != tt.want {
+				t.Errorf("deployed mode = %04o, want %04o", got, tt.want)
+			}
+		})
+	}
+}
+
+func modePtr(mode os.FileMode) *os.FileMode {
+	return &mode
+}
+
 func TestDotfileManager_Deploy_DefaultModeWhenUnconfigured(t *testing.T) {
 	fs := NewMemoryFS()
 	fs.Dirs["/config"] = true
@@ -111,7 +157,7 @@ func TestApplyStatuses_ConfiguredMode(t *testing.T) {
 	}
 }
 
-func TestApply_ReconcilesConfiguredMode(t *testing.T) {
+func TestApply_ReconcilesDeployMode(t *testing.T) {
 	for _, templateFile := range []bool{false, true} {
 		name := "zshrc"
 		content := []byte("export EDITOR=vim\n")
@@ -134,6 +180,10 @@ func TestApply_ReconcilesConfiguredMode(t *testing.T) {
 				{"no mode", []config.DotfileRule{{Name: name}}, 0, 0640},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					wantUpdated, wantMode := tc.updated, tc.mode
+					if templateFile {
+						wantUpdated, wantMode = 1, 0600
+					}
 					configDir, homeDir := t.TempDir(), t.TempDir()
 					target := filepath.Join(homeDir, ".zshrc")
 					require.NoError(t, os.WriteFile(filepath.Join(configDir, name), source, 0644))
@@ -146,9 +196,9 @@ func TestApply_ReconcilesConfiguredMode(t *testing.T) {
 
 					dryResult, err := Apply(context.Background(), configDir, homeDir, cfg, true)
 					require.NoError(t, err)
-					require.Equal(t, tc.updated, dryResult.Summary.Updated)
-					require.Equal(t, 1-tc.updated, dryResult.Summary.Unchanged)
-					if tc.updated == 1 {
+					require.Equal(t, wantUpdated, dryResult.Summary.Updated)
+					require.Equal(t, 1-wantUpdated, dryResult.Summary.Unchanged)
+					if wantUpdated == 1 {
 						require.Len(t, dryResult.Actions, 1)
 						require.Equal(t, "would-update", dryResult.Actions[0].Status)
 					}
@@ -162,11 +212,11 @@ func TestApply_ReconcilesConfiguredMode(t *testing.T) {
 
 					result, err := Apply(context.Background(), configDir, homeDir, cfg, false)
 					require.NoError(t, err)
-					require.Equal(t, tc.updated, result.Summary.Updated)
-					require.Equal(t, 1-tc.updated, result.Summary.Unchanged)
+					require.Equal(t, wantUpdated, result.Summary.Updated)
+					require.Equal(t, 1-wantUpdated, result.Summary.Unchanged)
 					afterApply, err := os.Stat(target)
 					require.NoError(t, err)
-					require.Equal(t, tc.mode, afterApply.Mode().Perm())
+					require.Equal(t, wantMode, afterApply.Mode().Perm())
 					afterContent, err = os.ReadFile(target)
 					require.NoError(t, err)
 					require.Equal(t, content, afterContent)
