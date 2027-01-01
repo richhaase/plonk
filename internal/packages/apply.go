@@ -67,6 +67,12 @@ func SimpleApply(ctx context.Context, configDir string, dryRun bool) (*SimpleApp
 		for _, pkg := range pkgs {
 			spec := manager + ":" + pkg
 
+			if err := ValidatePackage(manager, pkg); err != nil {
+				result.Failed = append(result.Failed, spec)
+				result.Errors = append(result.Errors, fmt.Errorf("%s: invalid package specification: %w", spec, err))
+				continue
+			}
+
 			if managerBroken {
 				result.Failed = append(result.Failed, spec)
 				result.Errors = append(result.Errors, fmt.Errorf("%s: %w", spec, managerErr))
