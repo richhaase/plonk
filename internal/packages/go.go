@@ -27,6 +27,10 @@ func NewGoSimple() *GoSimple {
 
 // IsInstalled checks if a go package is installed by looking for its binary
 func (g *GoSimple) IsInstalled(ctx context.Context, name string) (bool, error) {
+	if err := ValidatePackage("go", name); err != nil {
+		return false, err
+	}
+
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -73,13 +77,12 @@ func (g *GoSimple) loadInstalled() error {
 
 // Install installs a go package
 func (g *GoSimple) Install(ctx context.Context, name string) error {
-	// Add @latest if no version specified
-	pkg := name
-	if !strings.Contains(name, "@") {
-		pkg = name + "@latest"
+	args, err := goInstallArgs(name)
+	if err != nil {
+		return err
 	}
 
-	cmd := exec.CommandContext(ctx, "go", "install", pkg)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("go install failed: %s: %w", strings.TrimSpace(string(output)), err)
@@ -88,6 +91,20 @@ func (g *GoSimple) Install(ctx context.Context, name string) error {
 	// Update cache after successful install
 	g.markInstalled(name)
 	return nil
+}
+
+func goInstallArgs(name string) ([]string, error) {
+	if err := ValidatePackage("go", name); err != nil {
+		return nil, err
+	}
+
+	// Add @latest if no version specified
+	pkg := name
+	if !strings.Contains(name, "@") {
+		pkg = name + "@latest"
+	}
+
+	return []string{"install", "--", pkg}, nil
 }
 
 // markInstalled updates the cache to mark a package as installed
