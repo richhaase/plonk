@@ -155,6 +155,24 @@ ignore_patterns:
 	assert.NotContains(t, string(data), "managers:")
 }
 
+func TestSaveNonDefaultValuesRejectsConfigSymlink(t *testing.T) {
+	parent := t.TempDir()
+	configDir := filepath.Join(parent, "repo")
+	require.NoError(t, os.Mkdir(configDir, 0755))
+	target := filepath.Join(parent, "outside.yaml")
+	require.NoError(t, os.WriteFile(target, []byte("keep"), 0600))
+	if err := os.Symlink("../outside.yaml", filepath.Join(configDir, "plonk.yaml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	cfg := *config.GetDefaults()
+	cfg.DefaultManager = "cargo"
+	require.Error(t, saveNonDefaultValues(configDir, &cfg))
+	after, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(after))
+}
+
 func TestCreateTempConfigFileWritesFullConfig(t *testing.T) {
 	// Create a test config with some values
 	configContent := `
