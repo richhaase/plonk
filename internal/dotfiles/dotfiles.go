@@ -408,34 +408,7 @@ func (m *DotfileManager) Deploy(name string) error {
 		}
 	}
 
-	// Create parent directories
-	if err := m.fs.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-		return fmt.Errorf("failed to create directory: %w", err)
-	}
-
-	// Atomic write: write to a uniquely named temp file, then rename.
-	// The unique suffix prevents collisions between concurrent plonk processes
-	// deploying to the same target.
-	// Use restrictive permissions for temp file, final permissions set after rename
-	tmpPath := fmt.Sprintf("%s.plonk.tmp.%s", targetPath, randomSuffix())
-	if err := m.fs.WriteFile(tmpPath, content, 0600); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
-	}
-
-	if err := m.fs.Rename(tmpPath, targetPath); err != nil {
-		// Clean up temp file on failure
-		if cleanupErr := m.fs.Remove(tmpPath); cleanupErr != nil {
-			log.Printf("Warning: failed to clean up temp file %s: %v", tmpPath, cleanupErr)
-		}
-		return fmt.Errorf("failed to rename: %w", err)
-	}
-
-	// Set final permissions after rename (rename preserves temp file permissions)
-	if err := m.fs.Chmod(targetPath, mode); err != nil {
-		return fmt.Errorf("failed to set permissions: %w", err)
-	}
-
-	return nil
+	return m.fs.DeployFile(targetPath, content, mode)
 }
 
 // IsDrifted returns true if the target differs from source

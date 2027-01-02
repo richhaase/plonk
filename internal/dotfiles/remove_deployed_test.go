@@ -62,6 +62,27 @@ func TestRemoveDeployedUnlinksFinalSymlinkWithoutFollowing(t *testing.T) {
 	require.FileExists(t, outsideFile)
 }
 
+func TestRemoveDeployedRejectsInHomeSymlinkedParent(t *testing.T) {
+	home, configDir := t.TempDir(), t.TempDir()
+	privateDir := filepath.Join(home, ".ssh")
+	sharedDir := filepath.Join(home, ".shared")
+	source := filepath.Join(configDir, "shared", "sub", "authorized_keys")
+	require.NoError(t, os.MkdirAll(filepath.Dir(source), 0755))
+	require.NoError(t, os.WriteFile(source, []byte("source"), 0600))
+	require.NoError(t, os.MkdirAll(privateDir, 0700))
+	require.NoError(t, os.MkdirAll(sharedDir, 0755))
+	privateFile := filepath.Join(privateDir, "authorized_keys")
+	require.NoError(t, os.WriteFile(privateFile, []byte("private"), 0600))
+	require.NoError(t, os.Symlink(filepath.Join("..", ".ssh"), filepath.Join(sharedDir, "sub")))
+
+	err := NewDotfileManager(configDir, home, nil).RemoveDeployed(filepath.Join("shared", "sub", "authorized_keys"), false)
+	require.ErrorContains(t, err, "symbolic link")
+	require.FileExists(t, source)
+	contents, err := os.ReadFile(privateFile)
+	require.NoError(t, err)
+	require.Equal(t, []byte("private"), contents)
+}
+
 func TestRemoveDeployedProtectsControlFilesAndParentAliases(t *testing.T) {
 	for _, control := range []string{"plonk.lock", "plonk.yaml", ".plonk.mutlock", ".git/config"} {
 		for _, alias := range []bool{false, true} {
