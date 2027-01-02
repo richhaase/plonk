@@ -6,8 +6,6 @@ package commands
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 
 	"github.com/richhaase/plonk/internal/config"
@@ -105,13 +103,6 @@ type packageStatus struct {
 // getPackageStatus reads the lock file and checks which packages are installed
 func getPackageStatus(ctx context.Context, configDir string) (packageStatus, error) {
 	result := packageStatus{}
-
-	// Check if lock file exists first
-	lockPath := filepath.Join(configDir, "plonk.lock")
-	if _, err := os.Stat(lockPath); os.IsNotExist(err) {
-		// No lock file yet - this is fine, just no packages tracked
-		return result, nil
-	}
 
 	lockSvc := lock.NewLockV3Service(configDir)
 	lockFile, err := lockSvc.ReadOnly()

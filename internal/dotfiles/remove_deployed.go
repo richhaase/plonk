@@ -10,9 +10,10 @@ import (
 	"strings"
 )
 
-// RemoveDeployed removes only the managed file's deployed target. Rooted access
-// confines parent symlinks; final symlinks are removed without following them.
-// Validate before deletion so a failed removal leaves its managed source intact.
+// RemoveDeployed removes only the managed file's deployed target. Its parent is
+// pinned without following symlinks; final symlinks are removed without being
+// followed. Validate before deletion so a failed removal leaves its managed
+// source intact.
 func (m *DotfileManager) RemoveDeployed(name string, dryRun bool) error {
 	if err := m.ValidateRemove(name); err != nil {
 		return err
@@ -32,28 +33,7 @@ func (m *DotfileManager) RemoveDeployed(name string, dryRun bool) error {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return fmt.Errorf("invalid deployed target: %s", target)
 	}
-	root, err := os.OpenRoot(m.homeDir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	info, err := root.Lstat(rel)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("cannot inspect deployed file: %w", err)
-	}
-	if info.IsDir() {
-		return fmt.Errorf("deployed target is a directory: %s", target)
-	}
-	if dryRun {
-		return nil
-	}
-	if err := root.Remove(rel); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("cannot remove deployed file: %w", err)
-	}
-	return nil
+	return m.fs.RemoveDeployedFile(target, dryRun)
 }
 
 // Check both lexical paths and parent symlink aliases. Do not resolve the final

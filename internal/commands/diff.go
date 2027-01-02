@@ -29,7 +29,8 @@ var diffCmd = &cobra.Command{
 	Long: `Show differences between source and deployed dotfiles that have drifted.
 
 With no arguments, shows content and enforced permission differences.
-For Keychain templates the deployed side is entirely hidden; the source is masked.
+Environment and Keychain values are masked by default. Use --public-env only for
+environment variables whose values are safe to include in terminal output.
 With a file argument, shows diff for that specific file only.
 
 Examples:
@@ -42,6 +43,11 @@ Examples:
 }
 
 func init() {
+	diffCmd.Flags().StringSlice(
+		"public-env",
+		nil,
+		"allow these non-secret environment variables to appear in diff output",
+	)
 	rootCmd.AddCommand(diffCmd)
 	diffCmd.Flags().Bool("approve", false, "approve one existing target for inspection without deploying it")
 }
@@ -75,6 +81,13 @@ func runDiff(cmd *cobra.Command, args []string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if cmd.Flags().Changed("public-env") {
+		names, err := cmd.Flags().GetStringSlice("public-env")
+		if err != nil {
+			return err
+		}
+		dm.SetPublicDiffEnvironment(names)
 	}
 	driftedFiles, err := driftedStatuses(dm.Reconcile())
 	if err != nil {

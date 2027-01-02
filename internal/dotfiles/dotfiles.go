@@ -34,12 +34,13 @@ func isTemplate(name string) bool {
 
 // DotfileManager manages dotfiles in a single config directory
 type DotfileManager struct {
-	configDir   string     // $PLONK_DIR
-	homeDir     string     // $HOME
-	fs          FileSystem // file operations
-	matcher     *ignore.Matcher
-	renderer    *template.Renderer     // template directive resolver
-	deployModes map[string]os.FileMode // name -> explicit deploy mode
+	configDir             string     // $PLONK_DIR
+	homeDir               string     // $HOME
+	fs                    FileSystem // file operations
+	matcher               *ignore.Matcher
+	renderer              *template.Renderer     // template directive resolver
+	deployModes           map[string]os.FileMode // name -> explicit deploy mode
+	publicDiffEnvironment []string               // local opt-in for non-secret diff values
 }
 
 // NewDotfileManager creates a manager using the real filesystem
@@ -427,34 +428,7 @@ func (m *DotfileManager) Deploy(name string) error {
 		}
 	}
 
-	// Create parent directories
-	if err := m.fs.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-		return fmt.Errorf("failed to create directory: %w", err)
-	}
-
-	// Atomic write: write to a uniquely named temp file, then rename.
-	// The unique suffix prevents collisions between concurrent plonk processes
-	// deploying to the same target.
-	// Use restrictive permissions for temp file, final permissions set after rename
-	tmpPath := fmt.Sprintf("%s.plonk.tmp.%s", targetPath, randomSuffix())
-	if err := m.fs.WriteFile(tmpPath, content, 0600); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
-	}
-
-	if err := m.fs.Rename(tmpPath, targetPath); err != nil {
-		// Clean up temp file on failure
-		if cleanupErr := m.fs.Remove(tmpPath); cleanupErr != nil {
-			log.Printf("Warning: failed to clean up temp file %s: %v", tmpPath, cleanupErr)
-		}
-		return fmt.Errorf("failed to rename: %w", err)
-	}
-
-	// Set final permissions after rename (rename preserves temp file permissions)
-	if err := m.fs.Chmod(targetPath, mode); err != nil {
-		return fmt.Errorf("failed to set permissions: %w", err)
-	}
-
-	return nil
+	return m.fs.DeployFile(targetPath, content, mode)
 }
 
 // IsDrifted returns true if the target differs from source
@@ -825,6 +799,12 @@ func (m *DotfileManager) SetResolvers(resolvers ...template.SecretResolver) {
 	m.renderer = template.NewRenderer(resolvers...)
 }
 
+// SetPublicDiffEnvironment identifies environment variables whose values the
+// local user has explicitly approved for display in template diffs.
+func (m *DotfileManager) SetPublicDiffEnvironment(names []string) {
+	m.publicDiffEnvironment = append([]string(nil), names...)
+}
+
 func (m *DotfileManager) render(content []byte) ([]byte, error) {
 	res, err := m.renderer.Render(context.Background(), content, template.RenderOptions{})
 	return res, err
@@ -884,11 +864,16 @@ func (m *DotfileManager) RenderForDiff(name string, target []byte) ([]byte, []by
 	if err != nil {
 		return nil, nil, err
 	}
-	source, err := m.renderer.Render(context.Background(), content, template.RenderOptions{MaskSecrets: true})
+	source, err := m.renderer.Render(context.Background(), content, template.RenderOptions{
+		MaskSecrets:       true,
+		PublicEnvironment: m.publicDiffEnvironment,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, directive := range directives {
+		// An opt-in applies only to the current source variable. The deployed
+		// bytes may still contain older credentials or unrelated local edits.
 		if template.IsSecretDirective(directive) {
 			return source, []byte(template.RedactedMarker + "\n"), nil
 		}

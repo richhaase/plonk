@@ -437,3 +437,22 @@ func TestGitConfigYAMLRoundTrip(t *testing.T) {
 		t.Error("expected auto-commit to be disabled after loading YAML with auto_commit: false")
 	}
 }
+
+func TestLoadRejectsConfigSymlink(t *testing.T) {
+	parent := t.TempDir()
+	configDir := filepath.Join(parent, "repo")
+	if err := os.Mkdir(configDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(parent, "outside.yaml")
+	if err := os.WriteFile(target, []byte("operation_timeout: 600\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside.yaml", filepath.Join(configDir, "plonk.yaml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	if _, err := Load(configDir); err == nil {
+		t.Fatal("Load followed plonk.yaml symlink")
+	}
+}
