@@ -17,7 +17,8 @@ type SecretResolver interface {
 }
 
 type RenderOptions struct {
-	MaskSecrets bool
+	MaskSecrets       bool
+	PublicEnvironment []string
 }
 
 type Renderer struct {
@@ -58,7 +59,7 @@ func (r *Renderer) render(ctx context.Context, content []byte, opts RenderOption
 	var secrets []string
 	var missing []string
 	for i, d := range directives {
-		if opts.MaskSecrets && isSecretProvider(d.Provider) {
+		if opts.MaskSecrets && IsSecretDirectiveForInspection(d, opts.PublicEnvironment) {
 			values[i] = RedactedMarker
 			continue
 		}

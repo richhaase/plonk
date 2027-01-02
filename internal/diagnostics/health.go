@@ -5,6 +5,8 @@ package diagnostics
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -33,6 +35,8 @@ type HealthReport = output.DoctorOutput
 type fileStatus int
 
 const keychainHealthTimeout = 10 * time.Second
+
+const permissionProbePrefix = ".plonk-test-"
 
 const (
 	fileExists fileStatus = iota
@@ -225,19 +229,66 @@ func checkPermissions() HealthCheck {
 		return check
 	}
 
-	// Test write access
-	testFile := filepath.Join(configDir, ".plonk-test")
-	if err := os.WriteFile(testFile, []byte("test"), 0644); err != nil {
+	// Test write access without following repository-controlled entries.
+	if err := checkDirectoryWritable(configDir); err != nil {
 		check.Status = "fail"
 		check.Issues = append(check.Issues, fmt.Sprintf("Cannot write to config directory: %v", err))
 		check.Suggestions = append(check.Suggestions, "Ensure config directory is writable")
 		check.Message = "Config directory is not writable"
 	} else {
-		os.Remove(testFile) // Clean up test file
 		check.Details = append(check.Details, "Config directory is writable")
 	}
 
 	return check
+}
+
+func checkDirectoryWritable(configDir string) error {
+	root, err := os.OpenRoot(configDir)
+	if err != nil {
+		return fmt.Errorf("open config directory: %w", err)
+	}
+	defer root.Close()
+
+	var suffix [16]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return fmt.Errorf("generate permission probe name: %w", err)
+	}
+
+	name := permissionProbePrefix + hex.EncodeToString(suffix[:])
+	return writePermissionProbe(root, name)
+}
+
+func writePermissionProbe(root *os.Root, name string) (result error) {
+	// O_CREATE|O_EXCL rejects any pre-existing entry, including a symlink.
+	probe, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("create permission probe: %w", err)
+	}
+	defer func() {
+		if err := root.Remove(name); err != nil && result == nil {
+			result = fmt.Errorf("remove permission probe: %w", err)
+		}
+	}()
+
+	info, err := probe.Stat()
+	if err != nil {
+		_ = probe.Close()
+		return fmt.Errorf("inspect permission probe: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = probe.Close()
+		return fmt.Errorf("permission probe is not a regular file")
+	}
+
+	if _, err := probe.Write([]byte("test")); err != nil {
+		_ = probe.Close()
+		return fmt.Errorf("write permission probe: %w", err)
+	}
+	if err := probe.Close(); err != nil {
+		return fmt.Errorf("close permission probe: %w", err)
+	}
+
+	return nil
 }
 
 // checkConfigurationFile checks for the existence and basic properties of the config file

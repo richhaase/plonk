@@ -85,6 +85,81 @@ func TestCheckPermissions(t *testing.T) {
 	assert.Equal(t, "pass", check.Status)
 	assert.Equal(t, "File permissions are correct", check.Message)
 	assert.Contains(t, check.Details[0], "Config directory is writable")
+
+	probes, err := filepath.Glob(filepath.Join(tempDir, permissionProbePrefix+"*"))
+	require.NoError(t, err)
+	assert.Empty(t, probes)
+}
+
+func TestCheckPermissionsDoesNotFollowSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires additional privileges on windows")
+	}
+
+	configDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, os.WriteFile(target, []byte("original"), 0600))
+
+	link := filepath.Join(configDir, ".plonk-test")
+	require.NoError(t, os.Symlink(target, link))
+	t.Setenv("PLONK_DIR", configDir)
+
+	check := checkPermissions()
+
+	assert.Equal(t, "pass", check.Status)
+	content, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "original", string(content))
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode()&os.ModeSymlink)
+}
+
+func TestWritePermissionProbeRejectsExistingEntry(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, dir, entry string) string
+	}{
+		{
+			name: "regular file",
+			setup: func(t *testing.T, _, entry string) string {
+				t.Helper()
+				require.NoError(t, os.WriteFile(entry, []byte("original"), 0600))
+				return entry
+			},
+		},
+		{
+			name: "symlink",
+			setup: func(t *testing.T, dir, entry string) string {
+				t.Helper()
+				if runtime.GOOS == "windows" {
+					t.Skip("symlink creation requires additional privileges on windows")
+				}
+				target := filepath.Join(dir, "target")
+				require.NoError(t, os.WriteFile(target, []byte("original"), 0600))
+				require.NoError(t, os.Symlink(target, entry))
+				return target
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			entry := filepath.Join(dir, "probe")
+			contentPath := tt.setup(t, dir, entry)
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, root.Close()) })
+
+			err = writePermissionProbe(root, filepath.Base(entry))
+
+			require.Error(t, err)
+			content, readErr := os.ReadFile(contentPath)
+			require.NoError(t, readErr)
+			assert.Equal(t, "original", string(content))
+		})
+	}
 }
 
 func TestCheckConfigurationFile(t *testing.T) {

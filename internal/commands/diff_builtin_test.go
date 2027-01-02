@@ -95,20 +95,44 @@ func TestDiffConfinesBothReads(t *testing.T) {
 }
 
 func TestDiffMasksTemplateInMemory(t *testing.T) {
-	fs := dotfiles.NewMemoryFS()
-	dm := dotfiles.NewDotfileManagerWithFS("/repo", "/home", nil, fs)
-	d := dotfiles.Dotfile{Name: "rc.tmpl", Source: "/repo/rc.tmpl", Target: "/home/.rc"}
-	fs.Files[d.Source] = []byte("key={{keychain:svc/account}}\n")
-	fs.Files[d.Target] = []byte("key=old-secret\n")
-	dm.SetResolvers(template.NewMockSecretResolver(template.ProviderKeychain, map[string]string{"svc/account": "new-secret"}))
-	out, err := captureAuditOutput(t, func() error {
-		return executeBuiltInDiff(context.Background(), dm, d)
-	})
-	require.NoError(t, err)
-	require.Contains(t, out, "+++ "+d.Source)
-	require.Contains(t, out, template.RedactedMarker)
-	require.NotContains(t, out, "old-secret")
-	require.NotContains(t, out, "new-secret")
+	for _, tc := range []struct {
+		name     string
+		source   string
+		resolver template.SecretResolver
+	}{
+		{
+			name:     "Keychain",
+			source:   "key={{keychain:svc/account}}\n",
+			resolver: template.NewMockSecretResolver(template.ProviderKeychain, map[string]string{"svc/account": "new-secret"}),
+		},
+		{
+			name:     "explicit environment",
+			source:   "key={{env:API_KEY}}\n",
+			resolver: template.NewMockSecretResolver(template.ProviderEnv, map[string]string{"API_KEY": "new-secret"}),
+		},
+		{
+			name:     "legacy environment",
+			source:   "key={{API_KEY}}\n",
+			resolver: template.NewMockSecretResolver(template.ProviderEnv, map[string]string{"API_KEY": "new-secret"}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := dotfiles.NewMemoryFS()
+			dm := dotfiles.NewDotfileManagerWithFS("/repo", "/home", nil, fs)
+			d := dotfiles.Dotfile{Name: "rc.tmpl", Source: "/repo/rc.tmpl", Target: "/home/.rc"}
+			fs.Files[d.Source] = []byte(tc.source)
+			fs.Files[d.Target] = []byte("key=old-secret\n")
+			dm.SetResolvers(tc.resolver)
+			out, err := captureAuditOutput(t, func() error {
+				return executeBuiltInDiff(context.Background(), dm, d)
+			})
+			require.NoError(t, err)
+			require.Contains(t, out, "+++ "+d.Source)
+			require.Contains(t, out, template.RedactedMarker)
+			require.NotContains(t, out, "old-secret")
+			require.NotContains(t, out, "new-secret")
+		})
+	}
 }
 
 func TestExecuteBuiltInDiffCancellation(t *testing.T) {
