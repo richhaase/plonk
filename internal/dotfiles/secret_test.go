@@ -66,8 +66,8 @@ func TestDotfileManager_HasSecrets(t *testing.T) {
 		want     bool
 	}{
 		{"keychain", "key={{keychain:svc/acct}}", true},
-		{"env only", "key={{env:SOMETHING}}", false},
-		{"legacy env", "key={{SOMETHING}}", false},
+		{"env only", "key={{env:SOMETHING}}", true},
+		{"legacy env", "key={{SOMETHING}}", true},
 		{"mixed", "a={{A}} b={{keychain:s/acct}}", true},
 	}
 	for _, tt := range tests {
@@ -82,6 +82,74 @@ func TestDotfileManager_HasSecrets(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("HasSecrets() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDotfileManager_RenderForDiff_MasksEnvironmentByDefault(t *testing.T) {
+	for _, source := range []string{"token={{env:API_TOKEN}}", "token={{API_TOKEN}}"} {
+		fs := NewMemoryFS()
+		fs.Dirs["/config"] = true
+		fs.Files["/config/creds.tmpl"] = []byte(source)
+		m := NewDotfileManagerWithFS("/config", "/home/user", nil, fs)
+		m.SetResolvers(template.NewEnvResolverFromLookup(func(string) (string, bool) {
+			t.Fatal("masked diff called environment resolver")
+			return "", false
+		}))
+
+		managed, deployed, err := m.RenderForDiff("creds.tmpl", []byte("token=deployed-secret"))
+		if err != nil {
+			t.Fatalf("RenderForDiff() error = %v", err)
+		}
+		if string(managed) != "token="+template.RedactedMarker {
+			t.Fatalf("managed diff content was not redacted: %q", managed)
+		}
+		if string(deployed) != template.RedactedMarker+"\n" {
+			t.Fatalf("deployed diff content was not redacted: %q", deployed)
+		}
+	}
+}
+
+func TestDotfileManager_RenderForDiff_AllowsPublicEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		source       string
+		wantManaged  string
+		wantDeployed string
+	}{
+		{
+			name:         "only public environment",
+			source:       "name={{env:DISPLAY_NAME}}",
+			wantManaged:  "name=Ada",
+			wantDeployed: template.RedactedMarker + "\n",
+		},
+		{
+			name:         "public and secret environment",
+			source:       "name={{env:DISPLAY_NAME}} token={{API_TOKEN}}",
+			wantManaged:  "name=Ada token=" + template.RedactedMarker,
+			wantDeployed: template.RedactedMarker + "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := NewMemoryFS()
+			fs.Dirs["/config"] = true
+			fs.Files["/config/profile.tmpl"] = []byte(tc.source)
+			m := NewDotfileManagerWithFS("/config", "/home/user", nil, fs)
+			m.SetResolvers(template.NewEnvResolverFromLookup(func(key string) (string, bool) {
+				if key != "DISPLAY_NAME" {
+					t.Fatalf("diff resolved non-allowlisted environment variable %q", key)
+				}
+				return "Ada", true
+			}))
+			m.SetPublicDiffEnvironment([]string{"DISPLAY_NAME"})
+
+			managed, deployed, err := m.RenderForDiff("profile.tmpl", []byte("name=Grace token=deployed-secret"))
+			if err != nil {
+				t.Fatalf("RenderForDiff() error = %v", err)
+			}
+			if string(managed) != tc.wantManaged || string(deployed) != tc.wantDeployed {
+				t.Fatalf("public environment diff = %q, %q", managed, deployed)
 			}
 		})
 	}

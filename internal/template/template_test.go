@@ -125,13 +125,43 @@ func TestRenderMissing(t *testing.T) {
 }
 
 func TestRenderMaskSecrets(t *testing.T) {
-	mock := NewMockSecretResolver(ProviderKeychain, map[string]string{"svc/acct": "supersecret"})
-	r := NewRenderer(mock)
-	out, err := r.Render(context.Background(), []byte("key={{keychain:svc/acct}}"), RenderOptions{MaskSecrets: true})
+	env := NewEnvResolverFromLookup(func(string) (string, bool) {
+		t.Fatal("masked render called environment resolver")
+		return "", false
+	})
+	keychain := NewMockSecretResolver(ProviderKeychain, nil)
+	keychain.SetFallbackError(errors.New("masked render called Keychain resolver"))
+	r := NewRenderer(env, keychain)
+	out, err := r.Render(
+		context.Background(),
+		[]byte("legacy={{TOKEN}} explicit={{env:API_KEY}} keychain={{keychain:svc/acct}}"),
+		RenderOptions{MaskSecrets: true},
+	)
 	if err != nil {
 		t.Fatalf("Render() error = %v", err)
 	}
-	if want := "key=" + RedactedMarker; string(out) != want {
+	want := "legacy=" + RedactedMarker + " explicit=" + RedactedMarker + " keychain=" + RedactedMarker
+	if string(out) != want {
+		t.Errorf("Render(masked) = %q, want %q", string(out), want)
+	}
+}
+
+func TestRenderMaskSecretsAllowsExplicitPublicEnvironment(t *testing.T) {
+	r := NewRenderer(NewEnvResolverFromLookup(func(key string) (string, bool) {
+		if key != "DISPLAY_NAME" {
+			t.Fatalf("masked render resolved non-allowlisted environment variable %q", key)
+		}
+		return "Ada", true
+	}))
+	out, err := r.Render(
+		context.Background(),
+		[]byte("name={{env:DISPLAY_NAME}} key={{API_KEY}}"),
+		RenderOptions{MaskSecrets: true, PublicEnvironment: []string{"DISPLAY_NAME"}},
+	)
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if want := "name=Ada key=" + RedactedMarker; string(out) != want {
 		t.Errorf("Render(masked) = %q, want %q", string(out), want)
 	}
 }
@@ -215,12 +245,12 @@ func TestKeychainRemediationHintIsIndependentOfLocator(t *testing.T) {
 func TestRendererMaskedDoesNotCallSecretBackend(t *testing.T) {
 	mock := NewMockSecretResolver(ProviderKeychain, map[string]string{"svc/acct": "x-that-leaks"})
 	mock.SetFallbackError(errors.New("backend should not be called"))
-	r := NewRenderer(mock)
+	env := NewEnvResolverFromLookup(func(string) (string, bool) {
+		t.Fatal("masked render called environment resolver")
+		return "", false
+	})
+	r := NewRenderer(env, mock)
 	_, err := r.Render(context.Background(), []byte("a={{env:X}} b={{keychain:svc/acct}}"), RenderOptions{MaskSecrets: true})
-	if err == nil {
-		t.Fatal("expected env missing error")
-	}
-	_, err = r.Render(context.Background(), []byte("b={{keychain:svc/acct}}"), RenderOptions{MaskSecrets: true})
 	if err != nil {
 		t.Fatalf("masked render should not call backend, got %v", err)
 	}
