@@ -73,31 +73,41 @@ func TestCheckTemplateReadiness_KeychainFound(t *testing.T) {
 	}
 }
 
+// Use production remediation text without consulting a real Keychain.
+type unavailableItem struct {
+	*template.MacOSKeychainResolver
+	err error
+}
+
+func (r unavailableItem) Resolve(context.Context, string) (string, error) {
+	return "", r.err
+}
+
 func TestCheckTemplateReadiness_KeychainMissing(t *testing.T) {
-	configDir := writeTempl("secret={{keychain:svc/acct}}")
-	defer os.RemoveAll(configDir)
-
-	classifier := templateIssueClassifier{
-		ctx:      context.Background(),
-		env:      template.NewEnvResolverFromLookup(func(string) (string, bool) { return "", false }),
-		keychain: template.NewMockSecretResolver(template.ProviderKeychain, nil),
-	}
-
-	check := checkTemplateReadinessAt(configDir, classifier)
-	if check.Status != "warn" {
-		t.Fatalf("Status = %q, want warn", check.Status)
-	}
-	if !strings.Contains(strings.Join(check.Issues, " "), "keychain:svc/acct") {
-		t.Errorf("Issues should name the keychain locator only: %v", check.Issues)
-	}
-	found := false
-	for _, s := range check.Suggestions {
-		if strings.Contains(s, "security add-generic-password") && strings.Contains(s, "svc") {
-			found = true
+	for _, tc := range []struct{ locator, label string }{
+		{"svc/acct", `service "svc", account "acct"`},
+		{"svc", `service "svc", current macOS account`},
+		{"svc;demo/a$(example)\nNext: injected\x1b[31m", `service "svc;demo", account "a$(example)\nNext: injected\x1b[31m"`},
+	} {
+		dir := writeTempl("secret={{keychain:" + tc.locator + "}}")
+		defer os.RemoveAll(dir)
+		for _, failure := range []error{template.ErrSecretNotFound, template.ErrAccessDenied} {
+			classifier := templateIssueClassifier{
+				ctx:      context.Background(),
+				keychain: unavailableItem{template.NewMacOSKeychainResolver(), failure},
+			}
+			check := checkTemplateReadinessAt(dir, classifier)
+			if check.Status != "warn" || len(check.Issues) != 1 || !strings.Contains(check.Issues[0], tc.label) {
+				t.Fatalf("expected escaped label %q, got %q", tc.label, check.Issues)
+			}
+			if len(check.Suggestions) != 1 || !strings.Contains(check.Suggestions[0], "Keychain Access") ||
+				strings.Contains(check.Suggestions[0], tc.locator) || strings.Contains(check.Suggestions[0], "security add-generic-password") {
+				t.Fatalf("expected fixed Keychain guidance, got %q", check.Suggestions)
+			}
+			if strings.ContainsAny(check.Issues[0]+check.Suggestions[0], "\r\n\x1b") {
+				t.Fatal("unescaped control character in Keychain diagnostics")
+			}
 		}
-	}
-	if !found {
-		t.Errorf("Suggestions should include provider-owned remediation: %v", check.Suggestions)
 	}
 }
 

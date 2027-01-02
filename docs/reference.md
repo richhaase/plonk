@@ -46,7 +46,12 @@ plonk add --dry-run uv:ruff     # Preview without installing or tracking
 plonk add -y                   # Sync drifted files back to $PLONK_DIR
 ```
 
-Recursive adds preflight every file before copying. Hard-linked source files are rejected because their other names can alias rendered secrets or configuration files; use an independent copy when needed. A template-owned target, including a relative symlink to it, is rejected; edit its template instead. The configuration directory and aliases into it are excluded from recursive adds, even when adding `~/.config`. Existing self-copies cannot deploy back into `$PLONK_DIR`.
+Recursive adds check every file before copying. Relative file symlinks must stay
+inside the selected directory. A link to another part of `$HOME` stops the add,
+including in dry runs. An explicitly named file can still be a relative symlink
+within `$HOME`.
+
+Hard-linked source files are rejected because their other names can alias rendered secrets or configuration files; use an independent copy when needed. A template-owned target, including a relative symlink to it, is rejected; edit its template instead. The configuration directory and aliases into it are excluded from recursive adds, even when adding `~/.config`. Existing self-copies cannot deploy back into `$PLONK_DIR`.
 
 `--sync-drifted` (`-y`) copies content drift only; configured permission drift is corrected with `apply`. It accepts no file or package arguments. Use explicit file
 paths (`./` or `/`) to disambiguate filenames containing a colon. Explicit `./` and `../` paths are relative to the current directory and must identify dotfiles under `$HOME`.
@@ -85,6 +90,10 @@ manager's dependency checks or request extra cleanup.
 ### plonk apply
 
 Install missing packages and deploy missing/drifted dotfiles.
+
+Deployment and `rm --force` reject symbolic links in parent directories below
+`$HOME`, even when the link points elsewhere inside `$HOME`. For a symlink at
+the final filename, removal unlinks the link itself and leaves its target alone.
 
 Packages are processed one manager at a time in alphabetical order (`brew`, `cargo`, `go`, `pnpm`, `uv`). Each manager finishes its installations before the next is checked, so a tracked package such as `brew:pnpm` can make `pnpm` available for packages in the same run, provided it becomes available on the current `PATH`. Dry-run only checks the current environment; a manager that would be installed is still reported as unavailable.
 
@@ -142,12 +151,23 @@ plonk d                        # Alias
 
 Show differences for drifted dotfiles.
 
+For Git-backed configurations, Plonk skips existing home files until you approve
+their mappings locally. This also applies to existing installations on upgrade.
+Review the source and target first. Use `plonk diff --approve ~/.zshrc` to allow
+inspection of that one mapping without overwriting either file. Approvals are
+local to the configuration directory and include the resolved target path.
+
+A local `add` or successful deployment also records approval. Running `apply`
+can replace the existing file. Use `--dry-run` to preview changes. Ignore rules
+also match translated home paths, including the leading dot.
+
 ```bash
 plonk diff                     # All drifted
 plonk diff ~/.zshrc            # Specific file
+plonk diff --public-env EMAIL  # Show one explicitly public environment value
 ```
 
-Uses a built-in unified diff renderer. Explicit permission changes are shown separately, including when contents match. For Keychain templates, the source shows masked directives and the entire deployed side is hidden; this also protects rotated values and arbitrarily edited text.
+Uses a built-in unified diff renderer. Enforced permission changes are shown separately, including when contents match. Plonk masks environment and Keychain values by default. Use `--public-env NAME` to show a public environment value on the source side for one invocation. The deployed side stays hidden because it may contain older credentials or local edits.
 
 ### plonk clone
 
@@ -199,7 +219,10 @@ Check system health.
 plonk doctor
 ```
 
-Reports: config directory, permissions, package manager availability, template variable readiness.
+Checks the config directory, permissions, package managers and template variables.
+For a missing Keychain item, `doctor` displays the service and account separately.
+Verify both names and use Keychain Access to add the item. Plonk never inserts
+those names into a suggested shell command.
 
 ### plonk config
 
@@ -241,6 +264,11 @@ without uninstalling anything, then use `plonk add` for each command you want.
 
 Configuration file: `$PLONK_DIR/plonk.yaml` (default: `~/.config/plonk/plonk.yaml`)
 
+Repository control files must be regular files directly in `$PLONK_DIR`.
+Plonk rejects symlinks for `plonk.yaml`, `plonk.lock` and `.plonk.mutlock`.
+The configuration is limited to 1 MiB and the package lock file to 16 MiB.
+Replace linked files with independent copies before using them.
+
 All settings are optional. A missing configuration uses defaults. An invalid or unreadable existing configuration blocks add, rm, apply, clone setup, pull, and auto-commit instead of discarding configured safeguards. `doctor`, `config show`, and `config edit` remain available for diagnosis and repair.
 
 ### Settings
@@ -272,21 +300,21 @@ dotfiles:
 #### Per-dotfile deploy mode (`dotfiles.rules`)
 
 Optionally assign explicit permissions to specific dotfiles on deploy, overriding
-the source/git file permissions. This is useful for secret templates (e.g. auth
-files) that should be deployed with restrictive permissions such as `0600` even
-when committed with standard `0644` permissions.
+the source/git file permissions. Files rendered from recognized environment or
+Keychain directives are always capped at `0600`, so a repository rule cannot
+grant group or world access. A rule may still select a stricter mode such as
+`0400`.
 
 - `name` - Dotfile source path relative to `$PLONK_DIR` (e.g. `pi/agent/auth.json.tmpl`). Required.
 - `mode` - Octal file permissions applied during deployment. Must be in the range `0000`-`0777` (digits `0`-`7` only). Invalid values produce a configuration validation error.
 
-`plonk apply` updates a target whose permissions differ from its explicit `mode`,
-even when its contents already match. This applies to ordinary files and rendered
-templates, including selective apply. `--dry-run` reports the update without
-changing the target contents or permissions.
+`plonk apply` updates a target whose permissions differ from its effective mode,
+even when its contents already match. This includes explicit rules and the
+automatic `0600` cap for rendered values, including selective apply. `--dry-run`
+reports the update without changing the target contents or permissions.
 
-When no rule matches, or a rule has no `mode`, behavior is unchanged: deployment
-uses the source file permissions, and permission-only changes do not trigger an
-update.
+For ordinary files and templates without directives, a missing mode rule retains
+the source permissions and permission-only changes do not trigger an update.
 
 ### Environment Variables
 
@@ -358,15 +386,16 @@ Plonk reads Keychain items; it never stores or changes them.
 1. Place a `.tmpl` file in `$PLONK_DIR` (e.g., `gitconfig.tmpl`)
 2. On `plonk apply`, Plonk resolves each directive in memory
 3. The rendered output is deployed to `$HOME` with `.tmpl` stripped (e.g., `~/.gitconfig`)
-4. Configure `dotfiles.rules` mode `"0600"` for a template whose rendered output contains a secret
+4. Plonk caps output containing a recognized directive at mode `0600`; a rule may make it stricter
 
 ### Behavior and Security
 
 - Missing, locked, inaccessible, malformed, or unavailable providers fail the affected apply without printing a secret value.
+- Rendered environment and Keychain values are owner-only on disk, even when repository permissions are broader.
 - `plonk doctor` checks directives and reports their locator plus a provider-specific remediation hint; it never reports a resolved value.
 - A plain file and a `.tmpl` file must not target the same destination (e.g., `gitconfig` and `gitconfig.tmpl` cannot coexist).
 - `plonk status` compares rendered content in memory.
-- For templates containing Keychain directives, `plonk diff` masks source directives and replaces the entire deployed side with `[REDACTED_SECRET]` before rendering the diff in memory. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions.
+- `plonk diff` treats environment and Keychain directives as secret by default, masks their source values, and replaces the entire deployed side with `[REDACTED_SECRET]` before rendering the diff in memory. This deliberately hides deployed non-secret context too, because edited layouts and rotated secrets cannot be mapped safely back to template positions. Use `--public-env NAME` to allowlist a genuinely public environment variable for the current invocation.
 - `plonk rm gitconfig` recognizes and removes the `gitconfig.tmpl` source file.
 - Keychain directives are supported only on macOS. On other operating systems Plonk reports the provider as unavailable.
 

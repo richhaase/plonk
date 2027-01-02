@@ -69,10 +69,11 @@ func CloneAndSetup(ctx context.Context, gitRepo string, cfg Config) error {
 	output.PrintAction("done", "Clone repository", plonkDir)
 
 	// Check for existing plonk.yaml
-	configFilePath := filepath.Join(plonkDir, "plonk.yaml")
-	hasConfig := false
-	if _, err := os.Stat(configFilePath); err == nil {
-		hasConfig = true
+	hasConfig, err := config.Exists(plonkDir)
+	if err != nil {
+		return fmt.Errorf("failed to inspect configuration: %w", err)
+	}
+	if hasConfig {
 		output.PrintAction("done", "Read configuration", "plonk.yaml loaded")
 	} else {
 		// Create default configuration file
@@ -198,8 +199,7 @@ ignore_patterns:`
 	configContent += "\n"
 
 	// Write plonk.yaml
-	configFilePath := filepath.Join(plonkDir, "plonk.yaml")
-	if err := os.WriteFile(configFilePath, []byte(configContent), 0644); err != nil {
+	if err := config.Write(plonkDir, []byte(configContent)); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 

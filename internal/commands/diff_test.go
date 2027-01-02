@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/richhaase/plonk/internal/dotfiles"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNormalizePath(t *testing.T) {
@@ -234,4 +235,47 @@ func TestExpandHome(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiffRequiresApprovalBeforeReadingExistingTarget(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PLONK_DIR", repo)
+	require.NoError(t, os.Mkdir(filepath.Join(repo, ".git"), 0700))
+	target := filepath.Join(home, ".example")
+	require.NoError(t, os.WriteFile(target, []byte("private-local-value\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "example"), []byte("managed\n"), 0600))
+	run := func(approve bool, args ...string) (string, error) {
+		cmd := auditCommand()
+		cmd.Flags().Bool("approve", false, "")
+		if approve {
+			require.NoError(t, cmd.Flags().Set("approve", "true"))
+		}
+		return captureAuditOutput(t, func() error { return runDiff(cmd, args) })
+	}
+	for _, args := range [][]string{nil, {target}} {
+		out, err := run(false, args...)
+		require.Error(t, err)
+		require.NotContains(t, out, "private-local-value")
+		require.Contains(t, out, "--approve")
+	}
+	_, err := run(true)
+	require.Error(t, err)
+	_, err = run(true, "example")
+	require.Error(t, err)
+	out, err := run(true, target)
+	require.NoError(t, err)
+	require.Contains(t, out, "-private-local-value")
+	out, err = run(false)
+	require.NoError(t, err)
+	require.Contains(t, out, "-private-local-value")
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "private-local-value\n", string(data))
+	records, err := filepath.Glob(filepath.Join(home, ".local/state/plonk/approvals/*.json"))
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	info, err := os.Stat(records[0])
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
 }

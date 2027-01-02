@@ -4,6 +4,7 @@
 package lock
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/richhaase/plonk/internal/controlfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -83,13 +85,13 @@ func (l *LockV3) HasPackage(manager, pkg string) bool {
 
 // LockV3Service handles v3 lock file operations
 type LockV3Service struct {
-	lockPath string
+	configDir string
 }
 
 // NewLockV3Service creates a new v3 lock service
 func NewLockV3Service(configDir string) *LockV3Service {
 	return &LockV3Service{
-		lockPath: filepath.Join(configDir, LockFileName),
+		configDir: filepath.Clean(configDir),
 	}
 }
 
@@ -104,13 +106,12 @@ func (s *LockV3Service) ReadOnly() (*LockV3, error) {
 }
 
 func (s *LockV3Service) read(persistMigration bool) (*LockV3, error) {
-	// If lock file doesn't exist, return empty lock
-	if _, err := os.Stat(s.lockPath); os.IsNotExist(err) {
-		return NewLockV3(), nil
-	}
-
-	data, err := os.ReadFile(s.lockPath)
+	data, err := controlfile.ReadFile(s.configDir, LockFileName, controlfile.MaxLockBytes)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// If lock file doesn't exist, return an empty lock.
+			return NewLockV3(), nil
+		}
 		return nil, fmt.Errorf("failed to read lock file: %w", err)
 	}
 
@@ -153,41 +154,17 @@ func (s *LockV3Service) Write(lock *LockV3) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal lock: %w", err)
 	}
+	if int64(len(data)) > controlfile.MaxLockBytes {
+		return fmt.Errorf("lock file exceeds maximum size of %d bytes", controlfile.MaxLockBytes)
+	}
 
 	// Ensure directory exists
-	dir := filepath.Dir(s.lockPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(s.configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create lock directory: %w", err)
 	}
 
-	// Atomic write: write to a unique temp file in the same directory, then
-	// rename. A unique name avoids collisions between concurrent processes
-	// writing the lock file.
-	tmp, err := os.CreateTemp(dir, ".plonk-lock-*.tmp")
-	if err != nil {
-		return fmt.Errorf("failed to create temp lock file: %w", err)
-	}
-	tmpPath := tmp.Name()
-
-	if err := tmp.Chmod(0644); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("failed to set temp lock file permissions: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("failed to write temp lock file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("failed to close temp lock file: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, s.lockPath); err != nil {
-		// Clean up temp file on failure
-		os.Remove(tmpPath)
-		return fmt.Errorf("failed to rename lock file: %w", err)
+	if err := controlfile.WriteFile(s.configDir, LockFileName, data, 0644); err != nil {
+		return fmt.Errorf("failed to write lock file: %w", err)
 	}
 
 	return nil

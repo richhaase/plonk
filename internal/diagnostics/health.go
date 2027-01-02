@@ -5,6 +5,8 @@ package diagnostics
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/richhaase/plonk/internal/config"
+	"github.com/richhaase/plonk/internal/controlfile"
 	"github.com/richhaase/plonk/internal/lock"
 	"github.com/richhaase/plonk/internal/output"
 	"github.com/richhaase/plonk/internal/packages"
@@ -32,6 +35,8 @@ type HealthReport = output.DoctorOutput
 type fileStatus int
 
 const keychainHealthTimeout = 10 * time.Second
+
+const permissionProbePrefix = ".plonk-test-"
 
 const (
 	fileExists fileStatus = iota
@@ -52,13 +57,12 @@ func NewHealthCheck(name, category, message string) HealthCheck {
 
 // checkFileStatus checks if a file exists and is readable.
 // Returns the file content (if readable), status, and any error.
-func checkFileStatus(path string) ([]byte, fileStatus, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil, fileNotExists, nil
-	}
-
-	content, err := os.ReadFile(path)
+func checkFileStatus(path string, maxBytes int64) ([]byte, fileStatus, error) {
+	content, err := controlfile.ReadFile(filepath.Dir(path), filepath.Base(path), maxBytes)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fileNotExists, nil
+		}
 		return nil, fileNotReadable, err
 	}
 
@@ -225,19 +229,66 @@ func checkPermissions() HealthCheck {
 		return check
 	}
 
-	// Test write access
-	testFile := filepath.Join(configDir, ".plonk-test")
-	if err := os.WriteFile(testFile, []byte("test"), 0644); err != nil {
+	// Test write access without following repository-controlled entries.
+	if err := checkDirectoryWritable(configDir); err != nil {
 		check.Status = "fail"
 		check.Issues = append(check.Issues, fmt.Sprintf("Cannot write to config directory: %v", err))
 		check.Suggestions = append(check.Suggestions, "Ensure config directory is writable")
 		check.Message = "Config directory is not writable"
 	} else {
-		os.Remove(testFile) // Clean up test file
 		check.Details = append(check.Details, "Config directory is writable")
 	}
 
 	return check
+}
+
+func checkDirectoryWritable(configDir string) error {
+	root, err := os.OpenRoot(configDir)
+	if err != nil {
+		return fmt.Errorf("open config directory: %w", err)
+	}
+	defer root.Close()
+
+	var suffix [16]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return fmt.Errorf("generate permission probe name: %w", err)
+	}
+
+	name := permissionProbePrefix + hex.EncodeToString(suffix[:])
+	return writePermissionProbe(root, name)
+}
+
+func writePermissionProbe(root *os.Root, name string) (result error) {
+	// O_CREATE|O_EXCL rejects any pre-existing entry, including a symlink.
+	probe, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("create permission probe: %w", err)
+	}
+	defer func() {
+		if err := root.Remove(name); err != nil && result == nil {
+			result = fmt.Errorf("remove permission probe: %w", err)
+		}
+	}()
+
+	info, err := probe.Stat()
+	if err != nil {
+		_ = probe.Close()
+		return fmt.Errorf("inspect permission probe: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = probe.Close()
+		return fmt.Errorf("permission probe is not a regular file")
+	}
+
+	if _, err := probe.Write([]byte("test")); err != nil {
+		_ = probe.Close()
+		return fmt.Errorf("write permission probe: %w", err)
+	}
+	if err := probe.Close(); err != nil {
+		return fmt.Errorf("close permission probe: %w", err)
+	}
+
+	return nil
 }
 
 // checkConfigurationFile checks for the existence and basic properties of the config file
@@ -247,7 +298,7 @@ func checkConfigurationFile() HealthCheck {
 	configDir := config.GetDefaultConfigDirectory()
 	configPath := filepath.Join(configDir, "plonk.yaml")
 
-	content, status, err := checkFileStatus(configPath)
+	content, status, err := checkFileStatus(configPath, controlfile.MaxConfigBytes)
 	switch status {
 	case fileNotExists:
 		check.Status = "info"
@@ -276,7 +327,7 @@ func checkConfigurationValidity() HealthCheck {
 	cfg, err := config.Load(configDir)
 	if err != nil {
 		// If file doesn't exist, that's okay - we use defaults
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			check.Status = "info"
 			check.Message = "No config file found (using defaults)"
 			return check
@@ -308,7 +359,7 @@ func checkLockFile() HealthCheck {
 	configDir := config.GetDefaultConfigDirectory()
 	lockPath := filepath.Join(configDir, "plonk.lock")
 
-	content, status, err := checkFileStatus(lockPath)
+	content, status, err := checkFileStatus(lockPath, controlfile.MaxLockBytes)
 	switch status {
 	case fileNotExists:
 		check.Status = "info"
@@ -522,7 +573,6 @@ func newTemplateIssueClassifier(ctx context.Context) templateIssueClassifier {
 }
 
 func (c templateIssueClassifier) classify(d template.Directive) (string, string) {
-	label := scopeLabel(d)
 	switch d.Provider {
 	case "", template.ProviderEnv:
 		if _, err := c.env.Resolve(c.ctx, d.Locator); err != nil {
@@ -530,31 +580,25 @@ func (c templateIssueClassifier) classify(d template.Directive) (string, string)
 		}
 		return "", ""
 	default:
+		service, account := template.ParseKeychainLocator(d.Locator)
+		displayLabel := fmt.Sprintf("service %q, account %q", service, account)
+		if account == "" {
+			displayLabel = fmt.Sprintf("service %q, current macOS account", service)
+		}
 		_, err := c.keychain.Resolve(c.ctx, d.Locator)
 		switch {
 		case err == nil:
 			return "", ""
 		case errors.Is(err, template.ErrSecretNotFound):
-			return fmt.Sprintf("Keychain secret not found: %s", label), keychainRemediationHint(d.Locator)
+			return fmt.Sprintf("Keychain secret not found: %s", displayLabel), c.keychain.RemediationHint(d.Locator)
 		case errors.Is(err, template.ErrProviderUnavailable):
-			return fmt.Sprintf("Keychain provider unavailable: %s", label), "Keychain resolution requires macOS with the `security` tool"
+			return fmt.Sprintf("Keychain provider unavailable: %s", displayLabel), "Keychain resolution requires macOS with the `security` tool"
 		case errors.Is(err, template.ErrKeychainLocked):
-			return fmt.Sprintf("Keychain locked: %s", label), "Unlock the macOS Keychain (and allow terminal access) then rerun `plonk doctor`"
+			return fmt.Sprintf("Keychain locked: %s", displayLabel), "Unlock the macOS Keychain (and allow terminal access) then rerun `plonk doctor`"
 		default:
-			return fmt.Sprintf("Keychain access denied: %s", label), keychainRemediationHint(d.Locator)
+			return fmt.Sprintf("Keychain access denied: %s", displayLabel), c.keychain.RemediationHint(d.Locator)
 		}
 	}
-}
-
-func keychainRemediationHint(locator string) string {
-	service, account := template.ParseKeychainLocator(locator)
-	acct := account
-	if acct == "" {
-		acct = "$(your user account)"
-	}
-	return fmt.Sprintf(
-		"run `security add-generic-password -s %s -a %s -w`, enter the secret securely "+
-			"(without saving it in shell history), then run `plonk apply`", service, acct)
 }
 
 func checkExecutablePath() HealthCheck {

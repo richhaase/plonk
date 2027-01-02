@@ -6,6 +6,7 @@ package commands
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -167,8 +168,8 @@ func createTempConfigFile(configDir string) (string, error) {
 			return "", err
 		}
 	} else {
-		if !os.IsNotExist(loadErr) {
-			raw, readErr := os.ReadFile(configPath)
+		if !errors.Is(loadErr, os.ErrNotExist) {
+			raw, readErr := config.ReadRawFromPath(configPath)
 			if readErr != nil {
 				cleanupTmp()
 				return "", fmt.Errorf("failed to load existing config: %w", loadErr)
@@ -237,10 +238,9 @@ func saveNonDefaultValues(configDir string, cfg *config.Config) error {
 	nonDefaults := config.GetNonDefaultFields(cfg)
 
 	// If everything is default, write empty file
-	configPath := filepath.Join(configDir, "plonk.yaml")
 	if len(nonDefaults) == 0 {
 		// Write empty file (or minimal comment)
-		return os.WriteFile(configPath, []byte(""), 0644)
+		return config.Write(configDir, []byte(""))
 	}
 
 	// Marshal to minimal YAML
@@ -250,7 +250,7 @@ func saveNonDefaultValues(configDir string, cfg *config.Config) error {
 	}
 
 	// Write to plonk.yaml
-	if err := os.WriteFile(configPath, data, 0644); err != nil {
+	if err := config.Write(configDir, data); err != nil {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 

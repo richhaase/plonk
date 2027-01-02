@@ -28,8 +28,9 @@ var diffCmd = &cobra.Command{
 	Short:   "Show differences for drifted dotfiles",
 	Long: `Show differences between source and deployed dotfiles that have drifted.
 
-With no arguments, shows content and configured permission differences.
-For Keychain templates the deployed side is entirely hidden; the source is masked.
+With no arguments, shows content and enforced permission differences.
+Environment and Keychain values are masked by default. Use --public-env only for
+environment variables whose values are safe to include in terminal output.
 With a file argument, shows diff for that specific file only.
 
 Examples:
@@ -42,7 +43,13 @@ Examples:
 }
 
 func init() {
+	diffCmd.Flags().StringSlice(
+		"public-env",
+		nil,
+		"allow these non-secret environment variables to appear in diff output",
+	)
 	rootCmd.AddCommand(diffCmd)
+	diffCmd.Flags().Bool("approve", false, "approve one existing target for inspection without deploying it")
 }
 
 func runDiff(cmd *cobra.Command, args []string) error {
@@ -56,12 +63,33 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
 
-	// Inspect the same explicit permission policy used by apply and status.
+	var approve bool
+	if cmd.Flags().Changed("approve") {
+		approve, err = cmd.Flags().GetBool("approve")
+		if err != nil {
+			return err
+		}
+	}
+	if approve && (len(args) != 1 || !filepath.IsAbs(args[0])) {
+		return fmt.Errorf("--approve requires one absolute target path")
+	}
+
+	// Inspect the same permission policy used by apply and status.
 	dm, err := dotfiles.NewConfiguredManager(configDir, homeDir, cfg)
+	if err == nil && approve {
+		err = dm.ApproveExistingTarget(args[0])
+	}
 	if err != nil {
 		return err
 	}
-	driftedFiles, err := driftedStatuses(dm)
+	if cmd.Flags().Changed("public-env") {
+		names, err := cmd.Flags().GetStringSlice("public-env")
+		if err != nil {
+			return err
+		}
+		dm.SetPublicDiffEnvironment(names)
+	}
+	driftedFiles, err := driftedStatuses(dm.Reconcile())
 	if err != nil {
 		return fmt.Errorf("failed to get drifted files: %w", err)
 	}
@@ -119,11 +147,10 @@ func runDiff(cmd *cobra.Command, args []string) error {
 func getDriftedDotfileStatuses(cfg *config.Config, configDir, homeDir string) ([]dotfiles.DotfileStatus, error) {
 	// Reverse sync concerns content only; permission policy belongs to apply.
 	dm := dotfiles.NewDotfileManager(configDir, homeDir, cfg.IgnorePatterns)
-	return driftedStatuses(dm)
+	return driftedStatuses(dm.ReconcileContent())
 }
 
-func driftedStatuses(dm *dotfiles.DotfileManager) ([]dotfiles.DotfileStatus, error) {
-	statuses, err := dm.Reconcile()
+func driftedStatuses(statuses []dotfiles.DotfileStatus, err error) ([]dotfiles.DotfileStatus, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +161,9 @@ func driftedStatuses(dm *dotfiles.DotfileManager) ([]dotfiles.DotfileStatus, err
 		switch s.State {
 		case dotfiles.SyncStateDrifted:
 			drifted = append(drifted, s)
+		case dotfiles.SyncStatePending:
+			fmt.Fprintf(os.Stderr, "Skipping %s: review the mapping before using plonk diff --approve with the absolute target path\n", diffLabel(s.Target))
+			errorCount++
 		case dotfiles.SyncStateError:
 			fmt.Fprintf(os.Stderr, "Warning: could not check %s: %s\n", diffLabel(s.Name), diffLabel(s.Error.Error()))
 			errorCount++

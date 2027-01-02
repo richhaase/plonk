@@ -107,6 +107,7 @@ The filesystem IS the state. Files in `$PLONK_DIR` (excluding `plonk.yaml`, `plo
 - **managed** - Tracked and exists
 - **missing** - Tracked but doesn't exist
 - **drifted** - Contents or explicitly configured mode differ (dotfiles only)
+- **pending** - Repository mapping targets an existing file that has not been locally approved
 - **error** - Could not inspect or reconcile the item
 
 ## Data Flow
@@ -120,8 +121,14 @@ rm → Optional uninstall (-f) → Remove lock entry
 ### Apply Flow
 ```
 Lock file → Sort managers → For each manager: check installed → Install missing
-Config dir → List files → Resolve and render .tmpl → Check deployed → Deploy missing/drifted
+Config dir → List files → Translate and filter HOME targets → Check local approval → Resolve and render .tmpl → Check deployed → Deploy missing/drifted/pending
 ```
+
+Repository-backed mappings are approved by local `diff --approve`, `add` or
+successful deployment. Approvals are stored outside the repository under
+`~/.local/state/plonk`, with a local Git-metadata fallback for unusual overlapping
+`PLONK_DIR` layouts. The approval binds both the lexical target and its resolved
+path to the managed source name. Diff rendering stays in memory.
 
 `packages.SimpleApply` completes each manager’s install plan before checking the next manager. This lets an earlier tracked package supply a later manager on the current `PATH`, without inferring dependencies or installing untracked managers.
 
@@ -159,7 +166,7 @@ Files ending in `.tmpl` are rendered before deployment or comparison. The shared
 - **`toTarget()`**: Strips `.tmpl` before adding the dot prefix, so `gitconfig.tmpl` targets `~/.gitconfig`.
 - **Conflict detection**: `List()` builds a target-path map and errors if two sources (e.g., `gitconfig` and `gitconfig.tmpl`) resolve to the same target.
 - **`diagnostics/health.go`**: Parses templates through the shared package and reports unresolved locators with provider-owned remediation hints, never resolved values.
-- **`commands/diff.go`**: Uses a masked source render for templates containing Keychain directives and redacts the entire deployed side. No attempt is made to infer secret locations from template line or column positions after arbitrary target edits.
+- **`commands/diff.go`**: Uses a masked source render for environment- or Keychain-backed templates and redacts the entire deployed side. Environment values remain secret unless the local invocation explicitly allowlists a public variable. No attempt is made to infer secret locations from template line or column positions after arbitrary target edits.
 
 ### Secret boundary
 

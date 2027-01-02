@@ -330,3 +330,26 @@ func TestLockV3Service_UnsupportedVersion(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported lock version 99")
 }
+
+func TestLockV3ServiceRejectsLockSymlink(t *testing.T) {
+	parent := t.TempDir()
+	configDir := filepath.Join(parent, "repo")
+	require.NoError(t, os.Mkdir(configDir, 0755))
+	target := filepath.Join(parent, "outside.lock")
+	original := []byte("version: 3\npackages: {}\n")
+	require.NoError(t, os.WriteFile(target, original, 0600))
+	if err := os.Symlink("../outside.lock", filepath.Join(configDir, LockFileName)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	svc := NewLockV3Service(configDir)
+	_, err := svc.ReadOnly()
+	require.Error(t, err)
+
+	updated := NewLockV3()
+	updated.AddPackage("brew", "ripgrep")
+	require.Error(t, svc.Write(updated))
+	after, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, original, after)
+}

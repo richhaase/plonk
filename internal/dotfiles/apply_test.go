@@ -18,11 +18,11 @@ type failingDeployFS struct {
 	*MemoryFS
 }
 
-func (f failingDeployFS) WriteFile(path string, data []byte, mode os.FileMode) error {
-	if strings.HasPrefix(path, "/home/user/.broken.") {
-		return errors.New("write denied")
+func (f failingDeployFS) DeployFile(path string, data []byte, mode os.FileMode) error {
+	if strings.HasPrefix(path, "/home/user/.broken") {
+		return errors.New("failed to write temp file: write denied")
 	}
-	return f.MemoryFS.WriteFile(path, data, mode)
+	return f.MemoryFS.DeployFile(path, data, mode)
 }
 
 func TestApplyStatusesPartialFailure(t *testing.T) {

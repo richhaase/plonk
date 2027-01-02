@@ -101,16 +101,21 @@ The locator is `keychain:service/account`; omitting `/account` defaults to the c
 security add-generic-password -s plonk -a openrouter -w
 ```
 
-For a rendered secret file, explicitly set a restrictive deployment mode:
+Files containing recognized environment or Keychain directives are automatically
+limited to owner read/write permissions (`0600`). A rule can make the result
+stricter, but repository configuration cannot grant group or world access:
 
 ```yaml
 dotfiles:
   rules:
     - name: pi/agent/auth.json.tmpl
-      mode: "0600"
+      mode: "0400"
 ```
 
-`plonk apply` also corrects explicitly configured permissions when file contents are unchanged; `--dry-run` previews the update.
+`plonk apply` also corrects the automatic confidentiality limit and explicitly
+configured permissions when file contents are unchanged; `--dry-run` previews
+the update. Plain files and templates without directives retain their existing
+source or configured mode behavior.
 
 **Rules:**
 - Environment, Keychain, and legacy directives have no defaults or conditionals.

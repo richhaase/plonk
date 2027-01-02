@@ -10,6 +10,16 @@ import (
 
 // Reconcile returns the sync status of all managed dotfiles
 func (m *DotfileManager) Reconcile() ([]DotfileStatus, error) {
+	return m.reconcile(true)
+}
+
+// ReconcileContent ignores deployment modes when syncing edits back to the
+// repository. Permission repairs belong to apply, never to reverse sync.
+func (m *DotfileManager) ReconcileContent() ([]DotfileStatus, error) {
+	return m.reconcile(false)
+}
+
+func (m *DotfileManager) reconcile(checkPermissions bool) ([]DotfileStatus, error) {
 	dotfiles, err := m.List()
 	if err != nil {
 		return nil, err
@@ -17,7 +27,7 @@ func (m *DotfileManager) Reconcile() ([]DotfileStatus, error) {
 
 	var statuses []DotfileStatus
 	for _, d := range dotfiles {
-		state, err := m.getState(d)
+		state, err := m.getState(d, checkPermissions)
 		if err != nil {
 			// Collect per-file errors instead of aborting; one broken file
 			// should not prevent status/diff/apply from reporting on others.
@@ -38,7 +48,7 @@ func (m *DotfileManager) Reconcile() ([]DotfileStatus, error) {
 }
 
 // getState determines the sync state of a single dotfile
-func (m *DotfileManager) getState(d Dotfile) (SyncState, error) {
+func (m *DotfileManager) getState(d Dotfile, checkPermissions bool) (SyncState, error) {
 	if m.isConfigPath(d.Target) {
 		return SyncStateError, fmt.Errorf("cannot deploy into config directory: %s", d.Target)
 	}
@@ -51,6 +61,17 @@ func (m *DotfileManager) getState(d Dotfile) (SyncState, error) {
 		return "", err
 	}
 
+	// Merely introducing a repository path must not authorize reading the
+	// corresponding existing HOME file. Local add/apply operations create the
+	// approval record used here.
+	approved, err := m.targetApproved(d)
+	if err != nil {
+		return "", err
+	}
+	if !approved {
+		return SyncStatePending, nil
+	}
+
 	// Target exists, check if drifted
 	drifted, err := m.IsDrifted(d)
 	if err != nil {
@@ -61,8 +82,17 @@ func (m *DotfileManager) getState(d Dotfile) (SyncState, error) {
 		return SyncStateDrifted, nil
 	}
 
-	// Only explicit deployment modes participate in permission drift detection.
-	if mode, ok := m.deployModes[d.Name]; ok && info.Mode().Perm() != mode {
+	if !checkPermissions {
+		return SyncStateManaged, nil
+	}
+
+	// Explicit modes and the confidentiality cap for rendered values participate
+	// in permission drift detection so apply repairs existing permissive targets.
+	mode, enforced, err := m.desiredDeployModeFor(d)
+	if err != nil {
+		return "", err
+	}
+	if enforced && info.Mode().Perm() != mode {
 		return SyncStateDrifted, nil
 	}
 

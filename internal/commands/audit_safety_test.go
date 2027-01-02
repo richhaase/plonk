@@ -162,6 +162,27 @@ func TestPermissionDriftVisibleWithoutReverseSync(t *testing.T) {
 	require.Equal(t, before.ModTime(), after.ModTime())
 }
 
+func TestRenderedModeDriftIsNotReverseSynced(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PLONK_DIR", dir)
+	t.Setenv("PLONK_TEST_TOKEN", "placeholder")
+	source, target := filepath.Join(dir, "auth.tmpl"), filepath.Join(home, ".auth")
+	require.NoError(t, os.WriteFile(source, []byte("{{env:PLONK_TEST_TOKEN}}"), 0600))
+	require.NoError(t, os.Chmod(source, 0644))
+	require.NoError(t, os.WriteFile(target, []byte("placeholder"), 0600))
+	require.NoError(t, os.Chmod(target, 0644))
+	out, err := captureAuditOutput(t, func() error { return runDiff(auditCommand(), nil) })
+	require.NoError(t, err)
+	require.Contains(t, out, "permissions 0644 -> 0600")
+	require.NotContains(t, out, "placeholder")
+	cfg, err := config.Load(dir)
+	require.NoError(t, err)
+	drifted, err := getDriftedDotfileStatuses(cfg, dir, home)
+	require.NoError(t, err)
+	require.Empty(t, drifted)
+}
+
 func TestCaskInventoryFailurePreservesTracking(t *testing.T) {
 	for _, cancelDuring := range []bool{false, true} {
 		t.Run(map[bool]string{false: "failure", true: "cancellation"}[cancelDuring], func(t *testing.T) {
