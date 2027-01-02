@@ -80,7 +80,7 @@ func applyStatuses(ctx context.Context, manager *DotfileManager, statuses []Dotf
 
 	spinnerCount := 0
 	for _, s := range statuses {
-		if s.State == SyncStateMissing || s.State == SyncStateDrifted {
+		if s.State == SyncStateMissing || s.State == SyncStateDrifted || s.State == SyncStatePending {
 			spinnerCount++
 		}
 	}
@@ -113,10 +113,10 @@ func applyStatuses(ctx context.Context, manager *DotfileManager, statuses []Dotf
 			result.Actions = append(result.Actions, action)
 			result.Summary.Failed++
 
-		case SyncStateMissing, SyncStateDrifted:
+		case SyncStateMissing, SyncStateDrifted, SyncStatePending:
 			stage, verb, completed := "Deploying", "deploy", "deployed"
 			status, dryStatus := "added", "would-add"
-			if s.State == SyncStateDrifted {
+			if s.State == SyncStateDrifted || s.State == SyncStatePending {
 				stage, verb, completed = "Updating", "update", "updated"
 				status, dryStatus = "updated", "would-update"
 			}
@@ -131,6 +131,9 @@ func applyStatuses(ctx context.Context, manager *DotfileManager, statuses []Dotf
 			var deployErr error
 			if !dryRun {
 				deployErr = manager.Deploy(s.Name)
+				if deployErr == nil {
+					deployErr = manager.approveTarget(s.Dotfile)
+				}
 			}
 			if deployErr != nil {
 				action.Action = "error"

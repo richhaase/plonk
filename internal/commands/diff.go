@@ -49,6 +49,7 @@ func init() {
 		"allow these non-secret environment variables to appear in diff output",
 	)
 	rootCmd.AddCommand(diffCmd)
+	diffCmd.Flags().Bool("approve", false, "approve one existing target for inspection without deploying it")
 }
 
 func runDiff(cmd *cobra.Command, args []string) error {
@@ -62,8 +63,22 @@ func runDiff(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
 
+	var approve bool
+	if cmd.Flags().Changed("approve") {
+		approve, err = cmd.Flags().GetBool("approve")
+		if err != nil {
+			return err
+		}
+	}
+	if approve && (len(args) != 1 || !filepath.IsAbs(args[0])) {
+		return fmt.Errorf("--approve requires one absolute target path")
+	}
+
 	// Inspect the same permission policy used by apply and status.
 	dm, err := dotfiles.NewConfiguredManager(configDir, homeDir, cfg)
+	if err == nil && approve {
+		err = dm.ApproveExistingTarget(args[0])
+	}
 	if err != nil {
 		return err
 	}
@@ -146,6 +161,9 @@ func driftedStatuses(statuses []dotfiles.DotfileStatus, err error) ([]dotfiles.D
 		switch s.State {
 		case dotfiles.SyncStateDrifted:
 			drifted = append(drifted, s)
+		case dotfiles.SyncStatePending:
+			fmt.Fprintf(os.Stderr, "Skipping %s: review the mapping before using plonk diff --approve with the absolute target path\n", diffLabel(s.Target))
+			errorCount++
 		case dotfiles.SyncStateError:
 			fmt.Fprintf(os.Stderr, "Warning: could not check %s: %s\n", diffLabel(s.Name), diffLabel(s.Error.Error()))
 			errorCount++

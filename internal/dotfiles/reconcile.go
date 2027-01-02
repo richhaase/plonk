@@ -61,6 +61,17 @@ func (m *DotfileManager) getState(d Dotfile, checkPermissions bool) (SyncState, 
 		return "", err
 	}
 
+	// Merely introducing a repository path must not authorize reading the
+	// corresponding existing HOME file. Local add/apply operations create the
+	// approval record used here.
+	approved, err := m.targetApproved(d)
+	if err != nil {
+		return "", err
+	}
+	if !approved {
+		return SyncStatePending, nil
+	}
+
 	// Target exists, check if drifted
 	drifted, err := m.IsDrifted(d)
 	if err != nil {
